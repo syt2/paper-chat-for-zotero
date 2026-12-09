@@ -14,6 +14,8 @@ import {
 } from "./modules/ui";
 import { getAuthManager, destroyAuthManager } from "./modules/auth";
 import { destroyProviderManager } from "./modules/providers";
+import { syncPaperChatEndpoints } from "./modules/providers/PaperChatEndpointSync";
+import { resetPaperChatNoticeCache } from "./modules/providers/PaperChatNoticeService";
 import {
   initAISummary,
   getAISummaryManager,
@@ -43,6 +45,7 @@ import {
   ANALYTICS_EVENTS,
   destroyAnalyticsService,
   getAnalyticsService,
+  refreshAnalyticsEndpoint,
 } from "./modules/analytics";
 import {
   destroyReadingLoopService,
@@ -93,6 +96,7 @@ async function onStartup() {
 
   // Initialize StorageDatabase + run migration
   // Wrapped in try/catch so that DB failure on Windows does not block UI registration
+  let storageInitialized = false;
   try {
     await getStorageDatabase().init();
     await checkAndMigrateToV3();
@@ -104,12 +108,7 @@ async function onStartup() {
     } catch (recoverErr) {
       ztoolkit.log("[Startup] Task recovery failed:", recoverErr);
     }
-    // Kick off memory embedding check after DB is ready (fire-and-forget)
-    getMemoryIndexer()
-      .checkAndReindex()
-      .catch((err) => {
-        ztoolkit.log("[Startup] Memory reindex failed:", err);
-      });
+    storageInitialized = true;
   } catch (error) {
     ztoolkit.log(
       "[Startup] StorageDatabase init failed (will retry on first use):",
@@ -117,8 +116,33 @@ async function onStartup() {
     );
   }
 
-  // Initialize auth manager
+  // Initialize auth manager (restores persisted state & cookies from current host)
   const authManager = getAuthManager();
+
+  // Sync dynamic PaperChat & Analytics endpoints before startup network calls
+  try {
+    await syncPaperChatEndpoints({
+      onSiteBaseUrlChanged: (previousBaseUrl) => {
+        authManager.migratePaperChatBaseUrl(previousBaseUrl);
+        resetPaperChatNoticeCache();
+      },
+      onAnalyticsHostChanged: () => {
+        refreshAnalyticsEndpoint();
+      },
+    });
+  } catch (error) {
+    ztoolkit.log("[Startup] PaperChat endpoint sync failed:", error);
+  }
+
+  if (storageInitialized) {
+    // Kick off memory embedding check after DB and endpoint sync are ready (fire-and-forget)
+    getMemoryIndexer()
+      .checkAndReindex()
+      .catch((err) => {
+        ztoolkit.log("[Startup] Memory reindex failed:", err);
+      });
+  }
+
   await authManager.initialize();
 
   // Initialize AISummary

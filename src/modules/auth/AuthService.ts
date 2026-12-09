@@ -281,8 +281,33 @@ export class AuthService {
       this.httpObserver = null;
     }
     this.environmentGeneration += 1;
+    this.pendingAuthCookies.clear();
     this.baseUrl = baseUrl;
     this.setupHttpObserver();
+  }
+
+  /**
+   * Migrate to a new domain serving the same PaperChat/NewAPI backend while
+   * keeping existing login credentials and copying auth cookies to the new host.
+   */
+  migrateBaseUrl(newBaseUrl: string, previousBaseUrl?: string): void {
+    const sourceBaseUrl = previousBaseUrl || this.baseUrl;
+    if (this.baseUrl === newBaseUrl && sourceBaseUrl === newBaseUrl) {
+      return;
+    }
+
+    this.restoreMissingAuthCookiesFromBaseUrl(sourceBaseUrl);
+    this.setBaseUrl(newBaseUrl);
+
+    if (this.sessionToken) {
+      this.saveSessionToCookieJar();
+    }
+    if (this.dashboardRefreshToken) {
+      this.saveDashboardRefreshCookieToJar();
+    }
+    if (this.zoteroBridgeSession) {
+      this.saveZoteroBridgeCookieToJar();
+    }
   }
 
   setUserId(id: number | null): void {
@@ -375,6 +400,43 @@ export class AuthService {
   /**
    * 从浏览器 cookie jar 恢复认证 cookie（用于重启后恢复会话）
    */
+  private restoreMissingAuthCookiesFromBaseUrl(baseUrl: string): void {
+    if (
+      this.sessionToken &&
+      this.dashboardRefreshToken &&
+      this.zoteroBridgeSession
+    ) {
+      return;
+    }
+    try {
+      const host = new URL(baseUrl).hostname;
+      const cookies = Services.cookies.getCookiesFromHost(host, {});
+      for (const cookie of cookies) {
+        if (
+          !this.sessionToken &&
+          cookie.name === LEGACY_SESSION_COOKIE &&
+          cookie.path === LEGACY_SESSION_COOKIE_PATH
+        ) {
+          this.sessionToken = cookie.value;
+        } else if (
+          !this.dashboardRefreshToken &&
+          cookie.name === DASHBOARD_REFRESH_COOKIE &&
+          cookie.path === DASHBOARD_REFRESH_COOKIE_PATH
+        ) {
+          this.dashboardRefreshToken = cookie.value;
+        } else if (
+          !this.zoteroBridgeSession &&
+          cookie.name === ZOTERO_BRIDGE_COOKIE &&
+          cookie.path === ZOTERO_BRIDGE_COOKIE_PATH
+        ) {
+          this.zoteroBridgeSession = cookie.value;
+        }
+      }
+    } catch {
+      // Services may be unavailable in Node test environments.
+    }
+  }
+
   restoreSessionFromCookieJar(): void {
     try {
       const host = new URL(this.baseUrl).hostname;

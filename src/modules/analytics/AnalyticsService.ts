@@ -195,7 +195,7 @@ export class AnalyticsService {
   private sessionId: string;
   private lastActivityAt: number;
   private readonly appKey: string;
-  private readonly endpoint: string;
+  private endpoint: string;
   private readonly appVersion: string;
   private readonly isDebug: boolean;
   private readonly http: AnalyticsHttpTransport;
@@ -253,6 +253,13 @@ export class AnalyticsService {
       this.flushTimer = setInterval(() => {
         this.onTimerTick();
       }, flushIntervalMs);
+    }
+  }
+
+  setEndpoint(endpoint: string): void {
+    const trimmed = endpoint.trim();
+    if (trimmed) {
+      this.endpoint = trimmed;
     }
   }
 

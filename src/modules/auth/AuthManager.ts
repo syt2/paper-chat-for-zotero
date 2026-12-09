@@ -1252,6 +1252,14 @@ export class AuthManager {
     this.notifyUserInfoUpdate(null);
   }
 
+  /**
+   * Same-backend domain migration: update AuthService target domain and copy
+   * persisted auth cookies while keeping the user logged in with their API key.
+   */
+  migratePaperChatBaseUrl(previousBaseUrl?: string): void {
+    this.authService.migrateBaseUrl(getPaperChatSiteBaseUrl(), previousBaseUrl);
+  }
+
   applyPaperChatBaseUrlChange(): void {
     this.environmentGeneration += 1;
     this.passwordLoginBlockedUntil = 0;

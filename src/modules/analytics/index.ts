@@ -7,6 +7,7 @@ import {
   type AnalyticsLogger,
 } from "./AnalyticsService";
 import { NO_RETRY_ON_THROTTLE } from "../../utils/http";
+import { getPaperChatAnalyticsHost } from "../providers/PaperChatUrls";
 
 export { AnalyticsService } from "./AnalyticsService";
 export type {
@@ -33,7 +34,6 @@ export {
 
 const ANALYTICS_ENABLED = true;
 const ANALYTICS_APP_KEY = "A-SH-9454265759";
-const ANALYTICS_HOST = "https://aptabase.zotero.store";
 const ANALYTICS_SDK_VERSION = "paper-chat-analytics/1";
 
 const APTABASE_CLOUD_ENDPOINTS: Record<string, string> = {
@@ -44,6 +44,7 @@ const APTABASE_CLOUD_ENDPOINTS: Record<string, string> = {
 
 export interface Analytics {
   track(eventName: string, props?: AnalyticsEventProps): void;
+  setEndpoint?(endpoint: string): void;
   destroy(): Promise<void>;
 }
 
@@ -124,7 +125,7 @@ function buildAnalyticsService(): Analytics {
   if (!appKey) {
     return new NoopAnalyticsService();
   }
-  const host = normalizeHost(ANALYTICS_HOST);
+  const host = normalizeHost(getPaperChatAnalyticsHost());
   if (isSelfHostedAppKey(appKey) && !host) {
     return new NoopAnalyticsService();
   }
@@ -163,6 +164,18 @@ export function getAnalyticsService(): Analytics {
     }
   }
   return analyticsService;
+}
+
+export function refreshAnalyticsEndpoint(): void {
+  if (!analyticsService?.setEndpoint) {
+    return;
+  }
+  const appKey = ANALYTICS_APP_KEY.trim();
+  const host = normalizeHost(getPaperChatAnalyticsHost());
+  const endpoint = resolveAptabaseEndpoint(appKey, host);
+  if (endpoint) {
+    analyticsService.setEndpoint(endpoint);
+  }
 }
 
 export async function destroyAnalyticsService(): Promise<void> {

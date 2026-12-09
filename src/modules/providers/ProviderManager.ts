@@ -22,6 +22,8 @@ import { getPref } from "../../utils/prefs";
 import {
   DEFAULT_PAPERCHAT_API_BASE_URL,
   DEFAULT_PAPERCHAT_SITE_BASE_URL,
+  getPaperChatApiBaseUrl,
+  getPaperChatSiteBaseUrl,
 } from "./PaperChatUrls";
 import {
   getProviderRetryBackoffDelayMs,
@@ -591,14 +593,27 @@ export class ProviderManager {
    * Get provider metadata for UI
    */
   getProviderMetadata(providerId: string): ProviderMetadata | null {
-    return BUILTIN_PROVIDERS[providerId as BuiltinProviderId] || null;
+    const metadata = BUILTIN_PROVIDERS[providerId as BuiltinProviderId];
+    if (!metadata) {
+      return null;
+    }
+    if (providerId === "paperchat") {
+      return {
+        ...metadata,
+        defaultBaseUrl: getPaperChatApiBaseUrl(),
+        website: getPaperChatSiteBaseUrl(),
+      };
+    }
+    return metadata;
   }
 
   /**
    * Get all built-in provider metadata
    */
   getAllProviderMetadata(): ProviderMetadata[] {
-    return Object.values(BUILTIN_PROVIDERS);
+    return (Object.keys(BUILTIN_PROVIDERS) as BuiltinProviderId[]).map(
+      (id) => this.getProviderMetadata(id)!,
+    );
   }
 
   /**

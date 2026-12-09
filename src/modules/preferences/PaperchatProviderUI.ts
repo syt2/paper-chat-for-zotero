@@ -9,6 +9,7 @@ import {
   DEFAULT_PAPERCHAT_SITE_BASE_URL,
   getPaperChatBaseUrlOverride,
   getPaperChatSiteBaseUrl,
+  getPersistedPaperChatSiteBaseUrl,
   isPaperChatBaseUrlOverrideAllowed,
   normalizePaperChatSiteBaseUrl,
 } from "../providers/PaperChatUrls";
@@ -330,7 +331,10 @@ function applyPaperChatBaseUrlOverride(doc: Document, rawUrl: string): void {
     return;
   }
   const previousBaseUrl = getPaperChatSiteBaseUrl();
-  if (normalized === DEFAULT_PAPERCHAT_SITE_BASE_URL) {
+  if (
+    normalized === DEFAULT_PAPERCHAT_SITE_BASE_URL &&
+    !getPersistedPaperChatSiteBaseUrl()
+  ) {
     clearPref("paperchatBaseUrlOverride");
   } else {
     setPref("paperchatBaseUrlOverride", normalized);

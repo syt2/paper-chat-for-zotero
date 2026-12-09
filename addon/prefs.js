@@ -31,6 +31,8 @@ pref("paperchatPresentationSlideCount", 6);
 pref("paperchatPresentationDesignSystem", "teal-green-academic-defense");
 pref("reasoningEffort", "default");
 pref("paperchatBaseUrlOverride", "");
+pref("paperchatRemoteSiteBaseUrl", "");
+pref("paperchatRemoteAnalyticsHost", "");
 
 // UI Settings
 pref("panelMode", "sidebar");
