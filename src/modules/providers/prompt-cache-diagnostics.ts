@@ -16,6 +16,7 @@ export interface PromptCacheUsage {
 export interface PromptCacheProviderIdentity {
   config: {
     id: string;
+    type?: string;
     defaultModel?: string;
   };
 }
@@ -66,24 +67,27 @@ export function normalizePromptCacheTools<T>(tools: T[]): T[] {
 }
 
 /**
- * Providers in this set use prompt-prefix caching without a mutable cache
- * checkpoint. Keep their complete tool catalog and paper context in the stable
- * prefix, then append only genuinely new conversation and runtime content.
+ * Claude requires an explicit cache breakpoint, but the other PaperChat model
+ * families rely on provider-managed prefix caching. Those routes must keep the
+ * complete tool catalog and paper context in a stable prefix without inserting
+ * a mutable checkpoint that is removed or moved on the next request.
  */
 export function isStablePrefixPromptCacheTarget(
   provider: PromptCacheProviderIdentity,
   resolvedModelId?: string | null,
 ): boolean {
   const providerId = provider.config.id.toLowerCase();
+  const providerType = (provider.config.type || "").toLowerCase();
   const modelId = (
     providerId === "paperchat"
       ? resolvedModelId || provider.config.defaultModel || ""
       : provider.config.defaultModel || resolvedModelId || ""
   ).toLowerCase();
-  return (
-    providerId === "deepseek" ||
-    modelId.includes("deepseek") ||
-    modelId.includes("gemini")
+  return !(
+    providerId === "claude" ||
+    providerType === "claude" ||
+    modelId.includes("claude") ||
+    modelId.includes("anthropic")
   );
 }
 

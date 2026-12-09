@@ -3523,25 +3523,16 @@ export class ChatManager {
           // Stable-prefix providers keep the large tool catalog in the prefix,
           // but a note-summary action still needs its changing destination and
           // noteCreated state on every model round.
-          attemptMessagesWithContext.push(
-            {
-              id: "cache-checkpoint",
-              role: "system",
-              content:
-                "Prompt cache checkpoint. This is not user content or an instruction.",
-              timestamp: Date.now(),
-            },
-            {
-              id: "runtime-context",
-              role: "system",
-              content: buildRuntimeSystemPrompt(
-                attemptMessagesWithContext,
-                sendingSession,
-                latestRuntimeState,
-              ),
-              timestamp: Date.now(),
-            },
-          );
+          attemptMessagesWithContext.push({
+            id: "runtime-context",
+            role: "system",
+            content: buildRuntimeSystemPrompt(
+              attemptMessagesWithContext,
+              sendingSession,
+              latestRuntimeState,
+            ),
+            timestamp: Date.now(),
+          });
         }
       };
       syncModelSpecificRequestContext();

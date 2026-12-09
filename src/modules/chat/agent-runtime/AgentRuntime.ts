@@ -3717,6 +3717,15 @@ export class AgentRuntime {
       currentMessages[currentRuntimeIndex].timestamp = Date.now();
       return;
     }
+    if (
+      currentCheckpointIndex < 0 &&
+      currentRuntimeIndex >= 0 &&
+      currentRuntimeIndex === currentMessages.length - 1
+    ) {
+      currentMessages[currentRuntimeIndex].content = content;
+      currentMessages[currentRuntimeIndex].timestamp = Date.now();
+      return;
+    }
 
     for (const message of currentMessages) {
       if (message.id === "cache-checkpoint") {
