@@ -13,6 +13,13 @@ export interface PromptCacheUsage {
   cacheCreationTokens?: number;
 }
 
+export interface PromptCacheProviderIdentity {
+  config: {
+    id: string;
+    defaultModel?: string;
+  };
+}
+
 const previousRequestByKey = new Map<string, string>();
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -56,6 +63,28 @@ export function stablePromptCacheStringify(value: unknown): string {
 
 export function normalizePromptCacheTools<T>(tools: T[]): T[] {
   return canonicalizeForPromptCache(tools) as T[];
+}
+
+/**
+ * Providers in this set use prompt-prefix caching without a mutable cache
+ * checkpoint. Keep their complete tool catalog and paper context in the stable
+ * prefix, then append only genuinely new conversation and runtime content.
+ */
+export function isStablePrefixPromptCacheTarget(
+  provider: PromptCacheProviderIdentity,
+  resolvedModelId?: string | null,
+): boolean {
+  const providerId = provider.config.id.toLowerCase();
+  const modelId = (
+    providerId === "paperchat"
+      ? resolvedModelId || provider.config.defaultModel || ""
+      : provider.config.defaultModel || resolvedModelId || ""
+  ).toLowerCase();
+  return (
+    providerId === "deepseek" ||
+    modelId.includes("deepseek") ||
+    modelId.includes("gemini")
+  );
 }
 
 export function recordPromptCacheRequestShape(params: {

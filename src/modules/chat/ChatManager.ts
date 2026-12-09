@@ -62,6 +62,7 @@ import {
   getProviderManager,
   PaperChatProvider,
 } from "../providers";
+import { isStablePrefixPromptCacheTarget } from "../providers/prompt-cache-diagnostics";
 import type { ProviderRetryOptions } from "../providers/ProviderManager";
 import { getAuthManager } from "../auth";
 import { getString } from "../../utils/locale";
@@ -235,25 +236,6 @@ function providerSupportsStreamingToolCalling(
     providerSupportsToolCalling(provider) &&
     "streamChatCompletionWithTools" in provider &&
     typeof provider.streamChatCompletionWithTools === "function"
-  );
-}
-
-function isDeepSeekToolPromptCacheTarget(
-  provider: AIProvider,
-  resolvedPaperChatModelId?: string | null,
-): boolean {
-  const providerId = provider.config.id.toLowerCase();
-  const modelId =
-    providerId === "paperchat"
-      ? (
-          resolvedPaperChatModelId ||
-          provider.config.defaultModel ||
-          ""
-        ).toLowerCase()
-      : (provider.config.defaultModel || "").toLowerCase();
-  return (
-    providerId === "deepseek" ||
-    (providerId === "paperchat" && modelId.includes("deepseek"))
   );
 }
 
@@ -1022,6 +1004,8 @@ export class ChatManager {
       providerConfig?.type === "paperchat"
         ? providerConfig.resolvedModelOverride || providerConfig.defaultModel
         : providerConfig?.defaultModel;
+    const useStablePrefixPromptCache =
+      !!provider && isStablePrefixPromptCacheTarget(provider, providerModel);
     const providerSystemPrompt =
       providerConfig && "systemPrompt" in providerConfig
         ? providerConfig.systemPrompt
@@ -1095,13 +1079,16 @@ export class ChatManager {
         item: hasCurrentItem ? item : undefined,
       });
 
-      paperContextPrompt = this.buildToolCallingStableSystemPrompt({
+      const stablePaperContextPrompt = this.buildToolCallingStableSystemPrompt({
         paperStructure,
         hasCurrentItem,
         item: hasCurrentItem ? item : undefined,
         searchToolMode: getSearchToolPromptMode(toolDefinitions),
         presentationToolMode: getPresentationToolPromptMode(toolDefinitions),
       });
+      paperContextPrompt = useStablePrefixPromptCache
+        ? `${stablePaperContextPrompt}\n\n${buildStableToolCatalogForPromptCache(toolDefinitions)}`
+        : stablePaperContextPrompt;
       runtimeContextPrompt = this.buildToolCallingRuntimeSystemPrompt({
         memoryContext,
         selectedSkills,
@@ -1122,19 +1109,23 @@ export class ChatManager {
           timestamp: Date.now(),
         },
         ...messagesForApi,
-        {
-          id: "cache-checkpoint",
-          role: "system",
-          content:
-            "Prompt cache checkpoint. This is not user content or an instruction.",
-          timestamp: Date.now(),
-        },
-        {
-          id: "runtime-context",
-          role: "system",
-          content: runtimeContextPrompt,
-          timestamp: Date.now(),
-        },
+        ...(useStablePrefixPromptCache
+          ? []
+          : [
+              {
+                id: "cache-checkpoint",
+                role: "system" as const,
+                content:
+                  "Prompt cache checkpoint. This is not user content or an instruction.",
+                timestamp: Date.now(),
+              },
+              {
+                id: "runtime-context",
+                role: "system" as const,
+                content: runtimeContextPrompt,
+                timestamp: Date.now(),
+              },
+            ]),
       ]);
     }
 
@@ -3484,16 +3475,15 @@ export class ChatManager {
         }
       };
       const syncModelSpecificRequestContext = () => {
-        const isDeepSeek = isDeepSeekToolPromptCacheTarget(
+        const useStablePrefixPromptCache = isStablePrefixPromptCacheTarget(
           currentProvider,
           failedPaperChatModelId || sendingSession.resolvedModelId,
         );
-        const useStableDeepSeekCatalog = isDeepSeek;
         const paperContextMessage = attemptMessagesWithContext.find(
           (message) => message.id === "paper-context",
         );
         if (paperContextMessage) {
-          paperContextMessage.content = useStableDeepSeekCatalog
+          paperContextMessage.content = useStablePrefixPromptCache
             ? `${paperContextPrompt}\n\n${buildStableToolCatalogForPromptCache(requestTools)}`
             : paperContextPrompt;
         }
@@ -3509,7 +3499,7 @@ export class ChatManager {
             attemptMessagesWithContext.splice(index, 1);
           }
         }
-        if (!useStableDeepSeekCatalog) {
+        if (!useStablePrefixPromptCache) {
           attemptMessagesWithContext.push(
             {
               id: "cache-checkpoint",
@@ -3530,8 +3520,8 @@ export class ChatManager {
             },
           );
         } else if (noteSummaryContext) {
-          // DeepSeek keeps the large tool catalog in the stable prefix, but a
-          // note-summary action still needs its changing destination and
+          // Stable-prefix providers keep the large tool catalog in the prefix,
+          // but a note-summary action still needs its changing destination and
           // noteCreated state on every model round.
           attemptMessagesWithContext.push(
             {
@@ -3566,7 +3556,7 @@ export class ChatManager {
         },
       ) => {
         latestRuntimeState = runtimeState ?? latestRuntimeState;
-        return isDeepSeekToolPromptCacheTarget(
+        return isStablePrefixPromptCacheTarget(
           currentProvider,
           failedPaperChatModelId || sendingSession.resolvedModelId,
         ) && !noteSummaryContext
