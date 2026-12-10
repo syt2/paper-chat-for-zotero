@@ -5,6 +5,14 @@
 // 导出类和类型
 export { PdfToolManager } from "./PdfToolManager";
 
+// 导出本地单篇检索引擎
+export {
+  searchPaperContentLocally,
+  collectSearchQueries,
+  normalizeTextForSearch,
+  stemEnglishToken,
+} from "./localPaperSearch";
+
 // 导出解析函数（供外部使用）
 export {
   parsePaperStructure,

@@ -137,8 +137,8 @@ ${webSearchLine}
 - get_note_content: Get the full content of a specific note
 - download: Download a public HTTP or HTTPS file up to 200 MiB into Zotero or the system Downloads folder when the user asks to save or import it
 - get_annotations: Read PDF annotations saved in Zotero
-- search_items: Search Zotero items by title, author, year, or metadata
-- search_fulltext: Find papers whose PDF full text mentions a word or phrase
+- search_items: Search Zotero items by title, author, tag, abstract, or metadata (supports collectionKey)
+- search_fulltext: Stage-1 PDF full-text screening across the library or a scoped collectionKey / itemKeys (supports synonym queries)
 - list_saved_searches / run_saved_search: Discover and execute the user's own saved searches
 - get_collections: List Zotero collections
 - get_collection_items: List items inside a collection
@@ -223,7 +223,7 @@ Users may reference Zotero items using @[title](library:ID,key:XXX) format in th
     // 工具使用说明
     prompt += `=== PDF CONTENT TOOLS ===
 - get_paper_section: Get content of a specific section
-- search_paper_content: Search for keywords/phrases
+- search_paper_content: Fast local BM25 + phrase search inside the paper (pass synonyms/translated variants via queries for conceptual or cross-lingual lookups)
 - get_paper_metadata: Get paper metadata from PDF content
 - get_pages: Get content by page range (e.g., "1-5,10")
 - get_page_count: Get total page count and statistics
@@ -242,8 +242,8 @@ ${webSearchLine}
 - download: Download a public HTTP or HTTPS file up to 200 MiB into Zotero or the system Downloads folder when the user asks to save or import it
 - get_annotations: Read PDF annotations saved in Zotero
 - get_pdf_selection: Read the user's current PDF selection
-- search_items: Search Zotero items by metadata
-- search_fulltext: Find papers whose PDF full text mentions a phrase
+- search_items: Search Zotero items by metadata or abstract (supports collectionKey)
+- search_fulltext: Stage-1 PDF full-text screening across the library or a scoped collectionKey / itemKeys (supports synonym queries)
 - list_saved_searches / run_saved_search: Discover and run the user's saved searches
 - get_collections: List Zotero collections
 - get_collection_items: List items inside a collection
@@ -267,7 +267,7 @@ Users may reference Zotero items using @[title](library:ID,key:XXX) format in th
 1. PDF content tools accept an optional "itemKey" parameter to query a specific paper.
 2. If itemKey is not specified, PDF tools operate on the CURRENT paper.
 3. Even without a paper open in the reader, PDF content tools can still work when you provide itemKey for an item with a PDF attachment.
-4. Use list_all_items, search_items, search_fulltext, and explicit itemKeys for discovery across papers.
+4. For multi-paper discovery, prefer a two-stage flow: narrow to SCOPED PAPERS or a collectionKey with search_items / search_fulltext (using synonym queries), then inspect candidate papers with search_paper_content, get_paper_section, or get_pages by explicit itemKey.
 5. Use get_item_metadata to get bibliographic info even without a PDF.
 6. For multi-paper analysis, compose repeated atomic tool calls per itemKey instead of inventing a dedicated compare/search tool.
 ${importantNotesTail}`;

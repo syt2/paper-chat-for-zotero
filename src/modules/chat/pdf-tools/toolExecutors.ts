@@ -16,8 +16,13 @@ import { getErrorMessage } from "../../../utils/common";
 import {
   createPassageEvidenceManifestEntry,
   formatPassageEvidenceManifest,
+  normalizeEvidenceQuote,
 } from "../evidence";
 import type { SemanticSearchResult } from "../../../types/embedding";
+import {
+  collectSearchQueries,
+  searchPaperContentLocally,
+} from "./localPaperSearch";
 
 function formatSourceReferences(pages: Array<number | undefined>): string {
   const uniquePages = Array.from(
@@ -81,7 +86,7 @@ function findPassageLocation(
 }
 
 function truncatePassage(text: string): string {
-  return text.trim().slice(0, 500).trimEnd();
+  return normalizeEvidenceQuote(text);
 }
 
 /**
@@ -120,7 +125,8 @@ export function executeGetPaperSection(
 
 /**
  * 执行 search_paper_content
- * 支持语义搜索（如果 RAG 服务可用）和关键词搜索（降级方案）
+ * 优先执行本地零延迟 BM25 + 短语/近邻文本检索（支持多关键词/同义词变体）；
+ * 仅在本地 0 命中且该论文已有现成向量缓存时，才降级到已缓存语义检索（不再阻塞触发全篇 Embedding）。
  */
 export async function executeSearchPaperContent(
   args: SearchPaperContentArgs,
@@ -128,26 +134,73 @@ export async function executeSearchPaperContent(
   itemKey?: string,
   semanticSearchService?: PaperSemanticSearchService,
 ): Promise<string> {
-  const { query, max_results = 5 } = args;
+  const { query, queries, max_results = 5 } = args;
+  const boundedMaxResults = Math.min(
+    Math.max(1, Math.floor(max_results || 5)),
+    20,
+  );
+  const allQueries = collectSearchQueries(query, queries);
 
-  // 尝试使用语义搜索
+  if (allQueries.length === 0) {
+    return `No results found for query: "${query}"`;
+  }
+
+  // 1. Local-first BM25 + phrase + proximity search (offline, instant)
+  const localResults = searchPaperContentLocally(paperStructure, {
+    query,
+    queries,
+    maxResults: boundedMaxResults,
+  });
+
+  if (localResults.length > 0) {
+    const passages = localResults.map((result, index) => {
+      const location = findPassageLocation(
+        paperStructure,
+        result.charIndex,
+        result.page,
+      );
+      return {
+        resultIndex: index + 1,
+        quote: result.quote,
+        page: location.page,
+        section: location.section,
+      };
+    });
+    const formatted = passages
+      .map((passage) => {
+        const section = passage.section || "Unknown";
+        const pageInfo = passage.page ? ` Page ${passage.page}` : "";
+        return `[Result ${passage.resultIndex}] (Section: ${section}${pageInfo})\n${passage.quote}`;
+      })
+      .join("\n\n---\n\n");
+    const manifest = formatPassageEvidenceManifest(
+      passages.map((passage) => createPassageEvidenceManifestEntry(passage)),
+    );
+    const queryLabel =
+      allQueries.length > 1
+        ? `"${allQueries[0]}" (variants: ${allQueries
+            .slice(1)
+            .map((variant) => `"${variant}"`)
+            .join(", ")})`
+        : `"${allQueries[0]}"`;
+
+    return `${formatSourceReferences(passages.map((passage) => passage.page))}${manifest}Found ${passages.length} relevant passages for ${queryLabel}:\n\n${formatted}`;
+  }
+
+  // 2. Zero-hit fallback: use cached semantic index ONLY if already indexed (never block to index)
   if (itemKey) {
     try {
       const ragService =
         semanticSearchService ||
         (await import("../../embedding")).getRAGService();
-      if (await ragService.isAvailable()) {
-        // 确保已索引
-        if (!(await ragService.isIndexed(itemKey))) {
-          ztoolkit.log(`[searchPaperContent] Indexing paper: ${itemKey}`);
-          await ragService.indexPaper(itemKey, paperStructure.fullText);
-        }
-
-        // 执行语义搜索
+      if (
+        (await ragService.isAvailable()) &&
+        (await ragService.isIndexed(itemKey))
+      ) {
         const semanticResults = await ragService.searchPaper(
           query,
           itemKey,
-          max_results,
+          boundedMaxResults,
         );
 
         if (semanticResults.length > 0) {
@@ -184,117 +237,13 @@ export async function executeSearchPaperContent(
       }
     } catch (error) {
       ztoolkit.log(
-        "[searchPaperContent] Semantic search failed, falling back to keyword search:",
+        "[searchPaperContent] Cached semantic fallback failed:",
         getErrorMessage(error),
       );
     }
   }
 
-  // 降级到关键词搜索
-  return executeKeywordSearch(query, max_results, paperStructure);
-}
-
-/**
- * 执行关键词搜索（降级方案）
- */
-function executeKeywordSearch(
-  query: string,
-  max_results: number,
-  paperStructure: PaperStructureExtended,
-): string {
-  const queryLower = query.toLowerCase();
-  const results: Array<{
-    text: string;
-    score: number;
-    charIndex: number;
-    page?: number;
-    section?: string;
-  }> = [];
-
-  // Keep original offsets so page and section metadata come from the parser,
-  // not from model-controlled arguments or display text.
-  const paragraphs: Array<{ text: string; charIndex: number }> = [];
-  const separator = /\n\s*\n/g;
-  let paragraphStart = 0;
-  let separatorMatch: RegExpExecArray | null;
-  while ((separatorMatch = separator.exec(paperStructure.fullText)) !== null) {
-    const raw = paperStructure.fullText.slice(
-      paragraphStart,
-      separatorMatch.index,
-    );
-    const text = raw.trim();
-    if (text.length > 50) {
-      paragraphs.push({
-        text,
-        charIndex: paragraphStart + Math.max(0, raw.indexOf(text)),
-      });
-    }
-    paragraphStart = separatorMatch.index + separatorMatch[0].length;
-  }
-  const finalRaw = paperStructure.fullText.slice(paragraphStart);
-  const finalText = finalRaw.trim();
-  if (finalText.length > 50) {
-    paragraphs.push({
-      text: finalText,
-      charIndex: paragraphStart + Math.max(0, finalRaw.indexOf(finalText)),
-    });
-  }
-
-  for (const paragraph of paragraphs) {
-    const paragraphLower = paragraph.text.toLowerCase();
-
-    // 计算相关性分数（简单的关键词匹配）
-    const words = queryLower.split(/\s+/);
-    let score = 0;
-    for (const word of words) {
-      if (paragraphLower.includes(word)) {
-        score += 1;
-      }
-    }
-
-    // 精确短语匹配加分
-    if (paragraphLower.includes(queryLower)) {
-      score += 3;
-    }
-
-    if (score > 0) {
-      const location = findPassageLocation(paperStructure, paragraph.charIndex);
-
-      results.push({
-        text: paragraph.text,
-        score,
-        charIndex: paragraph.charIndex,
-        ...location,
-      });
-    }
-  }
-
-  // 按分数排序并取前 N 个
-  results.sort((a, b) => b.score - a.score);
-  const topResults = results.slice(0, max_results);
-
-  if (topResults.length === 0) {
-    return `No results found for query: "${query}"`;
-  }
-
-  const passages = topResults.map((result, index) => ({
-    resultIndex: index + 1,
-    quote: truncatePassage(result.text),
-    page: result.page,
-    section: result.section,
-  }));
-  const formatted = passages
-    .map((passage) => {
-      const section = passage.section || "Unknown";
-      const pageInfo = passage.page ? ` Page ${passage.page}` : "";
-      return `[Result ${passage.resultIndex}] (Section: ${section}${pageInfo})\n${passage.quote}`;
-    })
-    .join("\n\n---\n\n");
-  const manifest = formatPassageEvidenceManifest(
-    passages.map((passage) => createPassageEvidenceManifestEntry(passage)),
-  );
-
-  return `${formatSourceReferences(passages.map((passage) => passage.page))}${manifest}Found ${passages.length} relevant passages for "${query}":\n\n${formatted}`;
+  return `No results found for query: "${query}". Try shorter keywords, English/Chinese synonyms via "queries", search_with_regex, or get_pages.`;
 }
 
 /**

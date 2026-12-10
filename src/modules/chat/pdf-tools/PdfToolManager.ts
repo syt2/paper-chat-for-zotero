@@ -821,7 +821,7 @@ export class PdfToolManager {
         function: {
           name: "search_items",
           description:
-            "Search for items in Zotero library by keyword. Searches across titles, authors, and other metadata.",
+            "Search for items in Zotero library by keyword across titles, authors, tags, abstracts, or metadata. Optionally restrict to a specific collectionKey for faster scoped screening.",
           parameters: {
             type: "object",
             properties: {
@@ -832,13 +832,18 @@ export class PdfToolManager {
               field: {
                 type: "string",
                 description:
-                  "Search scope: title (titles only), creator (authors only), tag (exact tag match), everywhere (all fields). Default: everywhere",
-                enum: ["title", "creator", "tag", "everywhere"],
+                  "Search scope: title (titles only), creator (authors only), tag (exact tag match), abstract (abstract text), everywhere (title/creator/year). Default: everywhere",
+                enum: ["title", "creator", "tag", "abstract", "everywhere"],
               },
               itemType: {
                 type: "string",
                 description:
                   "Filter by item type (e.g., journalArticle, book, conferencePaper). Optional.",
+              },
+              collectionKey: {
+                type: "string",
+                description:
+                  "Optional collection key (from get_collections) to restrict results to items in that collection.",
               },
               limit: {
                 type: "number",
@@ -855,19 +860,36 @@ export class PdfToolManager {
         function: {
           name: "search_fulltext",
           description:
-            "Search the full text of all indexed PDFs in the Zotero library. Use this to find which papers mention a concept, method, or phrase anywhere in their body text - not just in titles or metadata. Returns the parent papers, which can then be read with get_full_text.",
+            "Stage-1 screening across indexed PDFs in the Zotero library (or restricted to a collectionKey / itemKeys working set). Pass synonym or bilingual variants in queries to catch different phrasings without embedding overhead. Returns matching parent papers, which you should then inspect with search_paper_content, get_paper_section, or get_pages.",
           parameters: {
             type: "object",
             properties: {
               query: {
                 type: "string",
                 description:
-                  "The word or phrase to look for inside PDF full text. Required.",
+                  "Primary word or phrase to look for inside PDF full text. Required.",
+              },
+              queries: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "Optional additional synonym, acronym, or translated keyword variants (up to 7) to screen in one call and rank papers matching more variants higher.",
               },
               itemType: {
                 type: "string",
                 description:
                   "Filter results by parent item type (e.g., journalArticle, book, conferencePaper). Optional.",
+              },
+              collectionKey: {
+                type: "string",
+                description:
+                  "Optional collection key to restrict full-text screening to papers inside that collection.",
+              },
+              itemKeys: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "Optional list of parent itemKeys (e.g. from SCOPED PAPERS) to restrict full-text screening to a specific set of papers.",
               },
               limit: {
                 type: "number",
@@ -1302,19 +1324,26 @@ export class PdfToolManager {
         function: {
           name: "search_paper_content",
           description:
-            "Search for specific content in a paper using semantic search. This is the most versatile search tool - it works well with ALL languages (English, Chinese, etc.) and can find conceptually related content even without exact keyword matches. Prefer this tool for non-English papers or when looking for concepts rather than exact terms.",
+            "Fast local BM25 + phrase/proximity search inside a paper (instant, offline, no embedding delay). Supports English stemming, academic terms/tables/equations, and CJK text. For conceptual or cross-lingual questions (e.g. asking in Chinese about an English paper), put the paper-language keywords in query and pass synonyms, abbreviations, or translated variants in queries.",
           parameters: {
             type: "object",
             properties: {
               ...itemKeyProp,
               query: {
                 type: "string",
-                description: "The search query (keywords or phrase to find)",
+                description:
+                  "Primary search keywords or phrase in the paper language (e.g., exact terms, table/figure labels, or core concept keywords).",
+              },
+              queries: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  'Optional synonym, abbreviation, or bilingual variants (up to 7) searched together in one call, e.g. ["weight decay", "dropout", "regularization"].',
               },
               max_results: {
                 type: "number",
                 description:
-                  "Maximum number of matching paragraphs to return (default: 5)",
+                  "Maximum number of matching passages to return (default: 5, max: 20)",
               },
             },
             required: ["query"],

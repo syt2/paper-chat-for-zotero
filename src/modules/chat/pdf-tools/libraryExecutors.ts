@@ -33,6 +33,7 @@ import type {
 } from "../../../types/tool";
 import { getErrorMessage, getItemTitleSmart } from "../../../utils/common";
 import { markdownToNoteHtml } from "../../../utils/markdownToNoteHtml";
+import { collectSearchQueries } from "./localPaperSearch";
 
 const PAPERCHAT_NOTES_TITLE = "PaperChat Notes";
 
@@ -407,13 +408,39 @@ function formatItemSummaryLine(item: Zotero.Item, index: number): string {
 
 // ==================== search_items ====================
 
+function resolveCollectionItemScope(
+  libraryID: number,
+  collectionKey: string,
+): { name: string; itemIds: Set<number> } | { error: string } {
+  const collection = Zotero.Collections.getByLibraryAndKey(
+    libraryID,
+    collectionKey,
+  );
+  if (!collection) {
+    return {
+      error: `Error: Collection with key "${collectionKey}" not found.`,
+    };
+  }
+  const childItems = collection.getChildItems() || [];
+  return {
+    name: collection.name,
+    itemIds: new Set(childItems.map((item) => item.id)),
+  };
+}
+
 /**
- * 执行 search_items - 搜索 Zotero 库
+ * 执行 search_items - 搜索 Zotero 库（支持限定分类与摘要字段）
  */
 export async function executeSearchItems(
   args: SearchItemsArgs,
 ): Promise<string> {
-  const { query, field = "everywhere", itemType, limit = 20 } = args;
+  const {
+    query,
+    field = "everywhere",
+    itemType,
+    collectionKey,
+    limit = 20,
+  } = args;
   const limitedLimit = Math.min(Math.max(1, limit), 50);
 
   if (!query || query.trim() === "") {
@@ -421,6 +448,18 @@ export async function executeSearchItems(
   }
 
   const libraryID = Zotero.Libraries.userLibraryID;
+  const trimmedCollectionKey = collectionKey?.trim();
+  let collectionScope: { name: string; itemIds: Set<number> } | null = null;
+  if (trimmedCollectionKey) {
+    const resolved = resolveCollectionItemScope(
+      libraryID,
+      trimmedCollectionKey,
+    );
+    if ("error" in resolved) {
+      return resolved.error;
+    }
+    collectionScope = resolved;
+  }
 
   // 创建搜索
   const search = new Zotero.Search({ libraryID });
@@ -436,6 +475,9 @@ export async function executeSearchItems(
     case "tag":
       search.addCondition("tag", "is", query);
       break;
+    case "abstract":
+      search.addCondition("abstractNote", "contains", query);
+      break;
     case "everywhere":
     default:
       search.addCondition("quicksearch-titleCreatorYear", "contains", query);
@@ -448,10 +490,17 @@ export async function executeSearchItems(
   }
 
   // 执行搜索
-  const itemIDs = await search.search();
+  let itemIDs = await search.search();
+  if (collectionScope && itemIDs) {
+    itemIDs = itemIDs.filter((id) => collectionScope!.itemIds.has(id));
+  }
+
+  const scopeSuffix = collectionScope
+    ? ` in collection "${collectionScope.name}"`
+    : "";
 
   if (!itemIDs || itemIDs.length === 0) {
-    return `No items found for query "${query}"${field !== "everywhere" ? ` in field "${field}"` : ""}${itemType ? ` with type "${itemType}"` : ""}.`;
+    return `No items found for query "${query}"${field !== "everywhere" ? ` in field "${field}"` : ""}${scopeSuffix}${itemType ? ` with type "${itemType}"` : ""}.`;
   }
 
   // 获取 items 并限制数量
@@ -460,63 +509,156 @@ export async function executeSearchItems(
   // 格式化结果
   const results = items.map(formatItemSummaryLine);
 
-  const header = `Search results for "${query}" (showing ${results.length} of ${itemIDs.length} matches):\n\n`;
+  const header = `Search results for "${query}"${scopeSuffix} (showing ${results.length} of ${itemIDs.length} matches):\n\n`;
   return header + results.join("\n");
 }
 
 // ==================== search_fulltext ====================
 
 /**
- * 执行 search_fulltext - 全库 PDF 全文检索
+ * 执行 search_fulltext - 全库或限定范围的 PDF 全文粗筛（支持多关键词/同义词变体、分类与条目集合过滤）
  */
 export async function executeSearchFulltext(
   args: SearchFulltextArgs,
 ): Promise<string> {
-  const { query, itemType, limit = 20 } = args;
+  const {
+    query,
+    queries,
+    itemType,
+    collectionKey,
+    itemKeys,
+    limit = 20,
+  } = args;
   const limitedLimit = Math.min(Math.max(1, limit), 50);
+  const allQueries = collectSearchQueries(query, queries);
 
-  if (!query || query.trim() === "") {
+  if (allQueries.length === 0) {
     return `Error: Search query is required.`;
   }
 
   const libraryID = Zotero.Libraries.userLibraryID;
-  const search = new Zotero.Search({ libraryID });
-  search.addCondition("fulltextContent", "contains", query);
-
-  const itemIDs = await search.search();
-
-  if (!itemIDs || itemIDs.length === 0) {
-    return `No papers found whose full text mentions "${query}". Note: only indexed attachments are searchable; the paper may still mention it if its PDF is not indexed.`;
+  const trimmedCollectionKey = collectionKey?.trim();
+  let collectionScope: { name: string; itemIds: Set<number> } | null = null;
+  if (trimmedCollectionKey) {
+    const resolved = resolveCollectionItemScope(
+      libraryID,
+      trimmedCollectionKey,
+    );
+    if ("error" in resolved) {
+      return resolved.error;
+    }
+    collectionScope = resolved;
   }
 
-  // fulltextContent matches attachment items; surface their top-level parents.
-  const matched = await Zotero.Items.getAsync(itemIDs);
-  const parentsById = new Map<number, Zotero.Item>();
-  for (const item of matched) {
-    let parent: Zotero.Item | null = item;
-    if (item.isAttachment?.() && item.parentItemID) {
-      parent = Zotero.Items.get(item.parentItemID) || null;
-    }
-    if (!parent || parent.isAttachment?.() || parent.isNote?.()) {
+  const normalizedItemKeys = Array.isArray(itemKeys)
+    ? itemKeys
+        .map((raw) => {
+          if (typeof raw !== "string") return "";
+          const trimmed = raw.trim();
+          const mentionMatch = trimmed.match(/\bkey:([A-Za-z0-9]{8})\b/i);
+          if (mentionMatch?.[1]) return mentionMatch[1].toUpperCase();
+          return trimmed
+            .replace(/^\[|\]$/g, "")
+            .trim()
+            .toUpperCase();
+        })
+        .filter(Boolean)
+    : [];
+  const allowedItemKeys =
+    normalizedItemKeys.length > 0 ? new Set(normalizedItemKeys) : null;
+
+  const parentsById = new Map<
+    number,
+    { parent: Zotero.Item; matchedQueries: Set<string>; order: number }
+  >();
+  let orderCounter = 0;
+  let anyRawHit = false;
+
+  for (const currentQuery of allQueries) {
+    const search = new Zotero.Search({ libraryID });
+    search.addCondition("fulltextContent", "contains", currentQuery);
+    const itemIDs = await search.search();
+
+    if (!itemIDs || itemIDs.length === 0) {
       continue;
     }
-    if (itemType && parent.itemType !== itemType) {
-      continue;
+    anyRawHit = true;
+
+    // fulltextContent matches attachment items; surface their top-level parents.
+    const matched = await Zotero.Items.getAsync(itemIDs);
+    for (const item of matched) {
+      let parent: Zotero.Item | null = item;
+      if (item.isAttachment?.() && item.parentItemID) {
+        parent = Zotero.Items.get(item.parentItemID) || null;
+      }
+      if (!parent || parent.isAttachment?.() || parent.isNote?.()) {
+        continue;
+      }
+      if (itemType && parent.itemType !== itemType) {
+        continue;
+      }
+      if (collectionScope && !collectionScope.itemIds.has(parent.id)) {
+        continue;
+      }
+      if (
+        allowedItemKeys &&
+        !allowedItemKeys.has(parent.key.toUpperCase()) &&
+        !allowedItemKeys.has(item.key.toUpperCase())
+      ) {
+        continue;
+      }
+      const existing = parentsById.get(parent.id);
+      if (existing) {
+        existing.matchedQueries.add(currentQuery);
+      } else {
+        parentsById.set(parent.id, {
+          parent,
+          matchedQueries: new Set([currentQuery]),
+          order: orderCounter++,
+        });
+      }
     }
-    if (!parentsById.has(parent.id)) {
-      parentsById.set(parent.id, parent);
-    }
+  }
+
+  const scopeParts: string[] = [];
+  if (collectionScope) {
+    scopeParts.push(`in collection "${collectionScope.name}"`);
+  }
+  if (allowedItemKeys) {
+    scopeParts.push(`within ${allowedItemKeys.size} scoped item(s)`);
+  }
+  const scopeSuffix = scopeParts.length > 0 ? ` ${scopeParts.join(" ")}` : "";
+  const queryLabel =
+    allQueries.length > 1
+      ? `"${allQueries[0]}" (or variants: ${allQueries
+          .slice(1)
+          .map((q) => `"${q}"`)
+          .join(", ")})`
+      : `"${allQueries[0]}"`;
+
+  if (!anyRawHit) {
+    return `No papers found whose full text mentions ${queryLabel}${scopeSuffix}. Note: only indexed attachments are searchable; the paper may still mention it if its PDF is not indexed.`;
   }
 
   if (parentsById.size === 0) {
-    return `No papers found whose full text mentions "${query}"${itemType ? ` with type "${itemType}"` : ""}.`;
+    return `No papers found whose full text mentions ${queryLabel}${scopeSuffix}${itemType ? ` with type "${itemType}"` : ""}.`;
   }
 
-  const parents = [...parentsById.values()];
-  const results = parents.slice(0, limitedLimit).map(formatItemSummaryLine);
+  const ranked = [...parentsById.values()].sort(
+    (a, b) =>
+      b.matchedQueries.size - a.matchedQueries.size || a.order - b.order,
+  );
+  const topEntries = ranked.slice(0, limitedLimit);
+  const results = topEntries.map((entry, index) => {
+    const line = formatItemSummaryLine(entry.parent, index);
+    if (allQueries.length > 1) {
+      return `${line} [matched: ${[...entry.matchedQueries].join(", ")}]`;
+    }
+    return line;
+  });
 
-  const header = `Papers whose full text mentions "${query}" (showing ${results.length} of ${parents.length} matches):\n\n`;
-  const hint = `\n\nUse get_full_text or get_annotations with an itemKey above to read the matching paper.`;
+  const header = `Papers whose full text mentions ${queryLabel}${scopeSuffix} (showing ${results.length} of ${ranked.length} matches):\n\n`;
+  const hint = `\n\nUse search_paper_content, get_paper_section, get_pages, or get_annotations with an itemKey above to inspect matching passages before using get_full_text.`;
   return header + results.join("\n") + hint;
 }
 

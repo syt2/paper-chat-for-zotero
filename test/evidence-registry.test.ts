@@ -257,11 +257,14 @@ describe("trusted evidence registry", function () {
       assert.include(result, '"quoteCharacters"');
     });
 
-    it("emits semantic chunk, page, and section metadata", async function () {
+    it("emits semantic chunk, page, and section metadata on zero-hit cached fallback", async function () {
+      let indexCalled = false;
       const semanticSearch = {
         isAvailable: async () => true,
         isIndexed: async () => true,
-        indexPaper: async () => undefined,
+        indexPaper: async () => {
+          indexCalled = true;
+        },
         searchPaper: async () => [
           {
             text: "A second evidence passage explains how verification catches unsupported claims before publication.",
@@ -274,11 +277,12 @@ describe("trusted evidence registry", function () {
       };
 
       const result = await executeSearchPaperContent(
-        { query: "verification", max_results: 2 },
+        { query: "preprint auditing", max_results: 2 },
         createStructure(),
         "ITEM0001",
         semanticSearch,
       );
+      assert.isFalse(indexCalled);
       const manifest = JSON.parse(
         result.split("\n")[1]!.slice("Evidence manifest: ".length),
       );

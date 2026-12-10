@@ -370,6 +370,7 @@ export interface GetPaperSectionArgs extends BaseToolArgs {
 
 export interface SearchPaperContentArgs extends BaseToolArgs {
   query: string;
+  queries?: string[];
   max_results?: number;
 }
 
@@ -447,15 +448,19 @@ export type GetPdfSelectionArgs = Record<string, never>;
 // 搜索 Zotero 库的参数
 export interface SearchItemsArgs {
   query: string;
-  field?: "title" | "creator" | "tag" | "everywhere"; // 搜索范围
+  field?: "title" | "creator" | "tag" | "abstract" | "everywhere"; // 搜索范围
   itemType?: string; // 条目类型筛选
+  collectionKey?: string; // 限定在某个分类内搜索
   limit?: number;
 }
 
 // 全文检索 Zotero 库的参数
 export interface SearchFulltextArgs {
   query: string;
+  queries?: string[]; // 额外同义词/多语言变体查询
   itemType?: string; // 按父条目类型筛选
+  collectionKey?: string; // 限定在某个分类内检索
+  itemKeys?: string[]; // 限定在指定条目集合内检索
   limit?: number;
 }
 

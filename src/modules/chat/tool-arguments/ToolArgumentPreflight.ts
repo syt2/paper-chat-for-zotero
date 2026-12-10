@@ -79,6 +79,24 @@ const TOOL_SPECIFIC_ALIASES: Record<string, Record<string, string>> = {
   search_with_regex: {
     regex: "pattern",
   },
+  search_paper_content: {
+    maxResults: "max_results",
+    keywords: "queries",
+    terms: "queries",
+    variants: "queries",
+  },
+  search_items: {
+    collection_key: "collectionKey",
+    item_type: "itemType",
+  },
+  search_fulltext: {
+    collection_key: "collectionKey",
+    item_keys: "itemKeys",
+    item_type: "itemType",
+    keywords: "queries",
+    terms: "queries",
+    variants: "queries",
+  },
   add_item: {
     collectionKey: "collection_key",
   },
@@ -113,7 +131,7 @@ const NUMBER_KEYS = new Set([
   "sourceLibraryID",
 ]);
 
-const STRING_ARRAY_KEYS = new Set(["domain_filter"]);
+const STRING_ARRAY_KEYS = new Set(["domain_filter", "queries", "itemKeys"]);
 const CSV_STRING_KEYS = new Set(["tags", "addTags", "removeTags"]);
 
 export function preflightToolArguments(
@@ -121,7 +139,6 @@ export function preflightToolArguments(
   args: Record<string, unknown>,
 ): Record<string, unknown> {
   const normalized = renameAliases(toolName, args);
-  applyToolSpecificRepairs(toolName, normalized);
 
   for (const key of BOOLEAN_KEYS) {
     coerceBooleanArg(normalized, key);
@@ -135,6 +152,8 @@ export function preflightToolArguments(
   for (const key of CSV_STRING_KEYS) {
     coerceCsvStringArg(normalized, key);
   }
+
+  applyToolSpecificRepairs(toolName, normalized);
 
   return normalized;
 }
@@ -184,6 +203,36 @@ function applyToolSpecificRepairs(
         "arxiv",
         "arxivId",
       ]);
+      break;
+    case "search_items":
+      for (const optKey of ["collectionKey", "itemType", "field", "limit"]) {
+        if (args[optKey] === null || args[optKey] === "") {
+          delete args[optKey];
+        }
+      }
+      break;
+    case "search_paper_content":
+    case "search_fulltext":
+      for (const optKey of [
+        "queries",
+        "itemKeys",
+        "collectionKey",
+        "itemType",
+        "max_results",
+        "limit",
+      ]) {
+        if (args[optKey] === null || args[optKey] === "") {
+          delete args[optKey];
+        }
+      }
+      if (
+        (typeof args.query !== "string" || !args.query.trim()) &&
+        Array.isArray(args.queries) &&
+        args.queries.length > 0 &&
+        typeof args.queries[0] === "string"
+      ) {
+        args.query = args.queries[0];
+      }
       break;
   }
 }
