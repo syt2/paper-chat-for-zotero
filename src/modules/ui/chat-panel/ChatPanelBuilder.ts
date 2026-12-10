@@ -6,6 +6,14 @@ import { config } from "../../../../package.json";
 import { getString } from "../../../utils/locale";
 import { getPref } from "../../../utils/prefs";
 import { MAX_SEARCH_QUERY_RAW_UTF16_LENGTH } from "../../chat/search/SearchQuery";
+import {
+  buildHourlyHealthBarSlots,
+  formatAvailabilityRate,
+  formatHealthLatency,
+  type ModelAvailabilityLevel,
+  type PaperChatModelHealth,
+} from "../../preferences/paperchat-model-health";
+import { darkTheme } from "./ChatPanelTheme";
 import type { ThemeColors } from "./types";
 import { HTML_NS } from "./types";
 import { bindChatDisclosure, getChatChromeStyles } from "./ChatPanelChrome";
@@ -39,6 +47,253 @@ export function createElement(
  * like the model selector's help marker. Shared so every help marker in the
  * panel reads the same.
  */
+interface FloatingTooltipHandle {
+  tooltip: HTMLElement;
+  reposition: () => void;
+  hide: () => void;
+}
+
+function attachFloatingTooltip(
+  doc: Document,
+  anchor: HTMLElement,
+  theme: ThemeColors,
+  options: {
+    tooltipId?: string;
+    focusable?: boolean;
+  } = {},
+): FloatingTooltipHandle {
+  const tooltip = createElement(
+    doc,
+    "div",
+    {
+      display: "none",
+      position: "fixed",
+      left: "0",
+      top: "0",
+      width: "236px",
+      padding: "8px 10px",
+      border: `1px solid ${theme.borderColor}`,
+      borderRadius: "8px",
+      background: theme.dropdownBg,
+      color: theme.textPrimary,
+      boxShadow: "0 6px 18px rgba(0,0,0,0.22)",
+      fontSize: chatFontSize(12),
+      lineHeight: "1.4",
+      whiteSpace: "normal",
+      textAlign: "left",
+      zIndex: "10003",
+      pointerEvents: "none",
+    },
+    {
+      role: "tooltip",
+      ...(options.tooltipId ? { id: options.tooltipId } : {}),
+    },
+  );
+  anchor.appendChild(tooltip);
+
+  const reposition = () => {
+    if (!tooltip.childNodes.length) {
+      tooltip.style.display = "none";
+      return;
+    }
+    tooltip.style.display = "block";
+    tooltip.style.visibility = "hidden";
+    const rect = anchor.getBoundingClientRect();
+    const win = doc.defaultView;
+    const viewportWidth = win?.innerWidth ?? 320;
+    const viewportHeight = win?.innerHeight ?? 600;
+    const tooltipWidth = tooltip.offsetWidth || 236;
+    const tooltipHeight = tooltip.offsetHeight || 64;
+    const left = Math.max(
+      8,
+      Math.min(rect.left, viewportWidth - tooltipWidth - 8),
+    );
+    const aboveTop = rect.top - tooltipHeight - 8;
+    const belowTop = rect.bottom + 8;
+    const top =
+      aboveTop >= 8
+        ? aboveTop
+        : Math.min(belowTop, Math.max(8, viewportHeight - tooltipHeight - 8));
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
+    tooltip.style.visibility = "visible";
+  };
+  const hide = () => {
+    tooltip.style.display = "none";
+  };
+
+  anchor.addEventListener("mouseenter", reposition);
+  anchor.addEventListener("mouseleave", hide);
+  if (options.focusable !== false) {
+    anchor.addEventListener("focus", reposition);
+    anchor.addEventListener("blur", hide);
+  }
+  return { tooltip, reposition, hide };
+}
+
+export function getModelHealthIndicatorColor(
+  status: ModelAvailabilityLevel,
+  isDark: boolean,
+): string | null {
+  switch (status) {
+    case "excellent":
+      return isDark ? "#16a34a" : "#15803d";
+    case "good":
+      return isDark ? "#86efac" : "#4ade80";
+    case "warning":
+      return isDark ? "#fbbf24" : "#f59e0b";
+    case "critical":
+      return isDark ? "#f87171" : "#ef4444";
+    default:
+      return null;
+  }
+}
+
+function formatModelHealthSummaryText(health: PaperChatModelHealth): string {
+  const rate = formatAvailabilityRate(health.successRate);
+  const latency = formatHealthLatency(health.avgLatencyMs);
+  if (latency) {
+    return getString("chat-model-health-summary", {
+      args: { rate, latency },
+    });
+  }
+  return getString("chat-model-health-summary-no-latency", {
+    args: { rate },
+  });
+}
+
+function renderModelHealthTooltipSection(
+  doc: Document,
+  tooltip: HTMLElement,
+  health: PaperChatModelHealth,
+  theme: ThemeColors,
+  hasHeaderAbove: boolean,
+): void {
+  const isDark = theme === darkTheme;
+  const wrapper = createElement(doc, "div", {
+    ...(hasHeaderAbove
+      ? {
+          marginTop: "6px",
+          paddingTop: "6px",
+          borderTop: `1px solid ${theme.borderColor}`,
+        }
+      : {}),
+  });
+
+  const summary = createElement(doc, "div", {
+    fontSize: chatFontSize(11),
+    color: theme.textPrimary,
+    fontWeight: "500",
+  });
+  summary.textContent = formatModelHealthSummaryText(health);
+  wrapper.appendChild(summary);
+
+  const label = createElement(doc, "div", {
+    marginTop: "4px",
+    fontSize: chatFontSize(10),
+    color: theme.textMuted,
+  });
+  label.textContent = getString("chat-model-health-24h-label");
+  wrapper.appendChild(label);
+
+  const strip = createElement(
+    doc,
+    "div",
+    {
+      display: "flex",
+      alignItems: "center",
+      gap: "2px",
+      marginTop: "4px",
+      height: "6px",
+    },
+    { class: "chat-model-health-24h-strip" },
+  );
+  const idleTrackColor = isDark ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.08)";
+  for (const slot of buildHourlyHealthBarSlots(health)) {
+    const slotColor =
+      getModelHealthIndicatorColor(slot.status, isDark) ?? idleTrackColor;
+    const bar = createElement(
+      doc,
+      "span",
+      {
+        flex: "1",
+        height: "6px",
+        borderRadius: "2px",
+        background: slotColor,
+      },
+      { "data-health-status": slot.status },
+    );
+    strip.appendChild(bar);
+  }
+  wrapper.appendChild(strip);
+  tooltip.appendChild(wrapper);
+}
+
+/**
+ * Fixed-size 8px color status dot (or invisible spacer when no record exists)
+ * so model names stay aligned vertically across all rows.
+ */
+export function createModelHealthDot(
+  doc: Document,
+  health: PaperChatModelHealth | undefined,
+  theme: ThemeColors,
+): {
+  element: HTMLElement;
+  update: (nextHealth: PaperChatModelHealth | undefined) => void;
+} {
+  const dot = createElement(
+    doc,
+    "span",
+    {
+      position: "relative",
+      display: "inline-block",
+      width: "8px",
+      height: "8px",
+      borderRadius: "50%",
+      flexShrink: "0",
+      background: "transparent",
+      visibility: "hidden",
+    },
+    { class: "chat-model-health-dot", "aria-hidden": "true" },
+  );
+  const { tooltip, reposition, hide } = attachFloatingTooltip(doc, dot, theme, {
+    focusable: false,
+  });
+
+  const update = (nextHealth: PaperChatModelHealth | undefined) => {
+    const wasVisible = tooltip.style.display === "block";
+    tooltip.textContent = "";
+    const isDark = theme === darkTheme;
+    const color = nextHealth
+      ? getModelHealthIndicatorColor(nextHealth.status, isDark)
+      : null;
+    if (!nextHealth || !color) {
+      dot.style.background = "transparent";
+      dot.style.visibility = "hidden";
+      dot.removeAttribute("data-health-status");
+      dot.setAttribute("aria-hidden", "true");
+      dot.removeAttribute("aria-label");
+      hide();
+      return;
+    }
+
+    dot.style.background = color;
+    dot.style.visibility = "visible";
+    dot.setAttribute("data-health-status", nextHealth.status);
+    dot.removeAttribute("aria-hidden");
+    dot.setAttribute("aria-label", formatModelHealthSummaryText(nextHealth));
+    renderModelHealthTooltipSection(doc, tooltip, nextHealth, theme, false);
+    if (wasVisible) {
+      reposition();
+    } else {
+      hide();
+    }
+  };
+
+  update(health);
+  return { element: dot, update };
+}
+
 export function createHelpTooltip(
   doc: Document,
   text: string,
@@ -68,58 +323,13 @@ export function createHelpTooltip(
   );
   anchor.textContent = "?";
 
-  const tooltip = createElement(
-    doc,
-    "div",
-    {
-      display: "none",
-      position: "fixed",
-      left: "0",
-      top: "0",
-      width: "240px",
-      padding: "8px 10px",
-      border: `1px solid ${theme.borderColor}`,
-      borderRadius: "8px",
-      background: theme.dropdownBg,
-      color: theme.textPrimary,
-      boxShadow: "0 6px 18px rgba(0,0,0,0.22)",
-      fontSize: chatFontSize(12),
-      lineHeight: "1.4",
-      whiteSpace: "normal",
-      textAlign: "left",
-      zIndex: "10003",
-      pointerEvents: "none",
-    },
-    { role: "tooltip", ...(tooltipId ? { id: tooltipId } : {}) },
-  );
+  const { tooltip, reposition } = attachFloatingTooltip(doc, anchor, theme, {
+    tooltipId,
+  });
   tooltip.textContent = text;
-  anchor.appendChild(tooltip);
-
-  const show = () => {
-    tooltip.style.display = "block";
-    tooltip.style.visibility = "hidden";
-    const rect = anchor.getBoundingClientRect();
-    const win = doc.defaultView;
-    const viewportWidth = win?.innerWidth ?? 320;
-    const tooltipWidth = tooltip.offsetWidth || 240;
-    const tooltipHeight = tooltip.offsetHeight || 64;
-    const left = Math.max(
-      8,
-      Math.min(rect.left, viewportWidth - tooltipWidth - 8),
-    );
-    const top = Math.max(8, rect.top - tooltipHeight - 8);
-    tooltip.style.left = `${left}px`;
-    tooltip.style.top = `${top}px`;
-    tooltip.style.visibility = "visible";
-  };
-  const hide = () => {
-    tooltip.style.display = "none";
-  };
-
-  anchor.addEventListener("mouseenter", show);
-  anchor.addEventListener("mouseleave", hide);
-  anchor.addEventListener("focus", show);
-  anchor.addEventListener("blur", hide);
+  (
+    anchor as HTMLElement & { repositionTooltip?: () => void }
+  ).repositionTooltip = reposition;
   return anchor;
 }
 
@@ -128,7 +338,10 @@ export function createModelGroupRatioBadge(
   doc: Document,
   ratio: number | undefined,
   theme: ThemeColors,
-): HTMLElement | null {
+  health?: PaperChatModelHealth,
+):
+  | (HTMLElement & { updateHealth?: (next?: PaperChatModelHealth) => void })
+  | null {
   if (ratio === undefined || !Number.isFinite(ratio) || ratio < 0) {
     return null;
   }
@@ -146,16 +359,39 @@ export function createModelGroupRatioBadge(
       whiteSpace: "nowrap",
     },
     { class: "chat-model-group-ratio" },
-  );
+  ) as HTMLElement & { updateHealth?: (next?: PaperChatModelHealth) => void };
   const value = createElement(doc, "span");
   value.textContent = `${ratio}×`;
-  const help = createHelpTooltip(
-    doc,
-    getString("chat-model-group-ratio-help", {
-      args: { ratio: String(ratio) },
-    }),
-    theme,
-  );
+
+  const ratioHelpText = getString("chat-model-group-ratio-help", {
+    args: { ratio: String(ratio) },
+  });
+  const help = createHelpTooltip(doc, ratioHelpText, theme) as HTMLElement & {
+    repositionTooltip?: () => void;
+  };
+  const tooltip = help.querySelector('[role="tooltip"]') as HTMLElement | null;
+  const updateHealth = (nextHealth?: PaperChatModelHealth) => {
+    if (!tooltip) return;
+    const wasVisible = tooltip.style.display === "block";
+    tooltip.textContent = "";
+    const ratioLine = createElement(doc, "div");
+    ratioLine.textContent = ratioHelpText;
+    tooltip.appendChild(ratioLine);
+    if (nextHealth) {
+      renderModelHealthTooltipSection(doc, tooltip, nextHealth, theme, true);
+      help.setAttribute(
+        "aria-label",
+        `${ratioHelpText} ${formatModelHealthSummaryText(nextHealth)}`,
+      );
+    } else {
+      help.setAttribute("aria-label", ratioHelpText);
+    }
+    if (wasVisible) {
+      help.repositionTooltip?.();
+    }
+  };
+  updateHealth(health);
+
   help.style.flexShrink = "0";
   help.addEventListener("click", (event) => {
     event.preventDefault();
@@ -169,6 +405,7 @@ export function createModelGroupRatioBadge(
   });
   badge.appendChild(value);
   badge.appendChild(help);
+  badge.updateHealth = updateHealth;
   return badge;
 }
 

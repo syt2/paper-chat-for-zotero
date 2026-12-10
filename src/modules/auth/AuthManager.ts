@@ -11,6 +11,7 @@ import {
   type PaperChatPricingResult,
   type PaperChatProductsResult,
 } from "./AuthService";
+import type { PerfMetricsSummaryResult } from "../preferences/paperchat-model-health";
 import type {
   UserInfo,
   TokenInfo,
@@ -32,6 +33,7 @@ import {
   clearPaperchatModelCaches,
   ensurePaperchatRoutingCacheVersion,
   fetchPaperchatRoutingMeta,
+  fetchPaperchatModelHealth,
   fetchPaperchatRatios,
   getModelRatios,
   getModelRoutingMeta,
@@ -1392,6 +1394,15 @@ export class AuthManager {
     );
   }
 
+  async getPerfMetricsSummary(
+    hours: number = 24,
+  ): Promise<PerfMetricsSummaryResult> {
+    return this.withSessionRetry(
+      () => this.authService.getPerfMetricsSummary(hours),
+      "getPerfMetricsSummary",
+    );
+  }
+
   async refreshSubscriptionInfo(
     expectedGeneration: number = this.environmentGeneration,
   ): Promise<boolean> {
@@ -1689,6 +1700,7 @@ export class AuthManager {
         }),
         fetchPaperchatRatios(),
         fetchPaperchatRoutingMeta(),
+        fetchPaperchatModelHealth({ force: true }),
       ]);
 
       if (

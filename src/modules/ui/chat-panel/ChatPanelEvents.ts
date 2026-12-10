@@ -11,6 +11,7 @@ import {
   createElement,
   createHelpTooltip,
   createModelGroupRatioBadge,
+  createModelHealthDot,
 } from "./ChatPanelBuilder";
 import { darkTheme, getCurrentTheme } from "./ChatPanelTheme";
 import {
@@ -39,6 +40,8 @@ import {
 import { getPref, setPref } from "../../../utils/prefs";
 import { showChatPanelToast } from "./ChatPanelToast";
 import {
+  fetchPaperchatModelHealth,
+  getModelHealth,
   getPaperchatKeyModels,
   getModelRatios,
   getModelGroupRatios,
@@ -1693,15 +1696,45 @@ export function setupEventHandlers(context: ChatPanelContext): () => void {
       disposers.push(() => observer.disconnect());
     }
 
+    let dropdownRenderGeneration = 0;
+    const hideOpenDropdownTooltips = (): void => {
+      modelDropdown
+        .querySelectorAll<HTMLElement>('[role="tooltip"]')
+        .forEach((tip) => {
+          tip.style.display = "none";
+        });
+    };
+    modelDropdown.addEventListener("scroll", hideOpenDropdownTooltips, {
+      passive: true,
+    });
+    disposers.push(() =>
+      modelDropdown.removeEventListener("scroll", hideOpenDropdownTooltips),
+    );
+
     // Toggle model dropdown
     modelSelectorBtn.addEventListener("click", () => {
       const isVisible = modelDropdown.style.display === "block";
       if (isVisible) {
+        hideOpenDropdownTooltips();
         modelDropdown.style.display = "none";
       } else {
-        populateModelDropdown(container, modelDropdown, context);
+        const renderGen = ++dropdownRenderGeneration;
+        const refreshHealthInDropdown = populateModelDropdown(
+          container,
+          modelDropdown,
+          context,
+        );
         modelDropdown.style.display = "block";
         positionOpenModelDropdown();
+        void fetchPaperchatModelHealth().then((updated) => {
+          if (
+            updated &&
+            renderGen === dropdownRenderGeneration &&
+            modelDropdown.style.display === "block"
+          ) {
+            refreshHealthInDropdown();
+          }
+        });
       }
     });
 
@@ -2997,10 +3030,11 @@ function populateModelDropdown(
   container: HTMLElement,
   dropdown: HTMLElement,
   context: ChatPanelContext,
-): void {
+): () => void {
   const doc = container.ownerDocument!;
   const theme = getCurrentTheme();
   dropdown.textContent = "";
+  const healthUpdaters: Array<() => void> = [];
   dropdown.style.overflowX = "hidden";
   dropdown.style.overflowY = "auto";
 
@@ -3508,6 +3542,9 @@ function populateModelDropdown(
             check.textContent = "✓";
             modelItem.appendChild(check);
           }
+          const modelHealth = getModelHealth(model);
+          const healthDot = createModelHealthDot(doc, modelHealth, theme);
+          modelItem.appendChild(healthDot.element);
           const modelName = createElement(doc, "span", {
             flex: "1",
             minWidth: "0",
@@ -3521,10 +3558,16 @@ function populateModelDropdown(
             doc,
             getModelGroupRatios()[model],
             theme,
+            modelHealth,
           );
           if (ratioBadge) {
             modelItem.appendChild(ratioBadge);
           }
+          healthUpdaters.push(() => {
+            const latestHealth = getModelHealth(model);
+            healthDot.update(latestHealth);
+            ratioBadge?.updateHealth?.(latestHealth);
+          });
           modelItem.addEventListener("mouseenter", () => {
             if (!isCurrentModel) {
               modelItem.style.background = theme.dropdownItemHoverBg;
@@ -3562,6 +3605,15 @@ function populateModelDropdown(
             textAlign: "left",
           });
           lockedItem.setAttribute("type", "button");
+          const lockedHealthDot = createModelHealthDot(
+            doc,
+            getModelHealth(lockedModel),
+            theme,
+          );
+          lockedItem.appendChild(lockedHealthDot.element);
+          healthUpdaters.push(() => {
+            lockedHealthDot.update(getModelHealth(lockedModel));
+          });
           const lockedName = createElement(doc, "span", {
             flex: "1",
             minWidth: "0",
@@ -3730,6 +3782,12 @@ function populateModelDropdown(
     noProviders.textContent = getString("chat-configure-provider");
     dropdown.appendChild(noProviders);
   }
+
+  return () => {
+    for (const refresh of healthUpdaters) {
+      refresh();
+    }
+  };
 }
 
 // ========== @ Mention Selector ==========

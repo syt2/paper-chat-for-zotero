@@ -20,6 +20,7 @@ import type {
 import { getPaperChatSiteBaseUrl } from "../providers/PaperChatUrls";
 import { getString } from "../../utils/locale";
 import { NO_RETRY_ON_THROTTLE } from "../../utils/http";
+import type { PerfMetricsSummaryResult } from "../preferences/paperchat-model-health";
 
 export interface PaperChatProduct {
   sku: string;
@@ -1432,6 +1433,31 @@ export class AuthService {
           getString("api-error-request-failed", {
             args: { status: result.status },
           }),
+        ),
+      };
+    }
+
+    return result.data;
+  }
+
+  async getPerfMetricsSummary(
+    hours: number = 24,
+  ): Promise<PerfMetricsSummaryResult> {
+    const safeHours =
+      Number.isFinite(hours) && hours > 0 ? Math.trunc(hours) : 24;
+    const url = `${this.baseUrl}/api/perf-metrics/summary?hours=${safeHours}`;
+    const result = await this.request<PerfMetricsSummaryResult>("GET", url);
+
+    if (result.error) {
+      return { success: false, message: result.error };
+    }
+
+    if (result.status >= 400 || !result.data?.success) {
+      return {
+        success: false,
+        message: this.parseErrorMessage(
+          result.data,
+          `Failed to fetch perf metrics: HTTP ${result.status}`,
         ),
       };
     }

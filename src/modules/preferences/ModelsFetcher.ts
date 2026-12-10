@@ -28,6 +28,10 @@ import {
   getPricingModelGroupRatio,
 } from "./paperchat-effective-ratio";
 import {
+  parsePerfMetricsSummary,
+  type PaperChatModelHealth,
+} from "./paperchat-model-health";
+import {
   getPaperChatClientHeaders,
   getPaperChatClientQuery,
   getPaperChatClientVersion,
@@ -38,7 +42,11 @@ let paperchatModelRatios: Record<string, number> = {};
 let paperchatModelGroupRatios: Record<string, number> = {};
 let paperchatModelRoutingMeta: Record<string, PaperChatModelRoutingMeta> = {};
 let paperchatModelRoutingDefaults: PaperChatModelRoutingDefaults = {};
+let paperchatModelHealth: Record<string, PaperChatModelHealth> = {};
+let paperchatModelHealthFetchedAt = 0;
+let inFlightModelHealthPromise: Promise<boolean> | null = null;
 let paperchatModelCacheGeneration = 0;
+const MODEL_HEALTH_STALE_MS = 60_000;
 
 /** Special value stored in pref("model") to indicate auto-selection (cheapest) */
 export const AUTO_MODEL = "auto";
@@ -62,6 +70,16 @@ export function getModelRatios(): Record<string, number> {
 /** Display-only group discounts; model routing uses getModelRatios(). */
 export function getModelGroupRatios(): Record<string, number> {
   return paperchatModelGroupRatios;
+}
+
+export function getModelHealthMap(): Record<string, PaperChatModelHealth> {
+  return paperchatModelHealth;
+}
+
+export function getModelHealth(
+  modelName: string,
+): PaperChatModelHealth | undefined {
+  return paperchatModelHealth[modelName];
 }
 
 export function getModelRoutingMeta(): Record<
@@ -199,6 +217,9 @@ export function clearPaperchatModelCaches(): void {
   paperchatModelGroupRatios = {};
   paperchatModelRoutingMeta = {};
   paperchatModelRoutingDefaults = {};
+  paperchatModelHealth = {};
+  paperchatModelHealthFetchedAt = 0;
+  inFlightModelHealthPromise = null;
   setPref("paperchatModelsCache", "");
   setPref("paperchatChatModelsCache", "");
   setPref("paperchatRatiosCache", "");
@@ -499,6 +520,69 @@ export async function fetchPaperchatRatios(): Promise<void> {
   }
 }
 
+/**
+ * Fetch 24h model availability & latency summary from /api/perf-metrics/summary?hours=24.
+ * Returns true if fresh data was applied to memory.
+ */
+export async function fetchPaperchatModelHealth(options?: {
+  force?: boolean;
+  now?: number;
+}): Promise<boolean> {
+  const now = options?.now ?? Date.now();
+  if (
+    !options?.force &&
+    paperchatModelHealthFetchedAt > 0 &&
+    now - paperchatModelHealthFetchedAt < MODEL_HEALTH_STALE_MS
+  ) {
+    return false;
+  }
+
+  if (inFlightModelHealthPromise) {
+    return inFlightModelHealthPromise;
+  }
+
+  const authManager = getAuthManager();
+  if (!authManager.isLoggedIn()) {
+    return false;
+  }
+
+  const generation = paperchatModelCacheGeneration;
+  const promise = (async (): Promise<boolean> => {
+    try {
+      const result = await authManager.getPerfMetricsSummary(24);
+      if (generation !== paperchatModelCacheGeneration) {
+        return false;
+      }
+      if (!result.success) {
+        ztoolkit.log(
+          "[Preferences] Failed to fetch model health:",
+          result.message,
+        );
+        return false;
+      }
+
+      paperchatModelHealth = parsePerfMetricsSummary(result.data);
+      paperchatModelHealthFetchedAt = options?.now ?? Date.now();
+      ztoolkit.log(
+        "[Preferences] Loaded 24h health for",
+        Object.keys(paperchatModelHealth).length,
+        "models",
+      );
+      return true;
+    } catch (e) {
+      ztoolkit.log("[Preferences] Failed to fetch model health:", e);
+      return false;
+    }
+  })().finally(() => {
+    if (inFlightModelHealthPromise === promise) {
+      inFlightModelHealthPromise = null;
+    }
+  });
+
+  inFlightModelHealthPromise = promise;
+  return promise;
+}
+
 /** Returns whether fresh routing metadata was applied. */
 export async function fetchPaperchatRoutingMeta(): Promise<boolean> {
   const generation = paperchatModelCacheGeneration;
@@ -573,6 +657,7 @@ export async function fetchPaperchatModels(
   // Fetch ratios and routing metadata in parallel with models.
   const ratiosPromise = fetchPaperchatRatios();
   const routingMetaPromise = fetchPaperchatRoutingMeta();
+  void fetchPaperchatModelHealth({ force: true });
 
   const url = `${getPaperChatApiBaseUrl()}/models`;
   ztoolkit.log("[Preferences] Fetching models from:", url);
