@@ -129,6 +129,8 @@ import { loadCachedRatios } from "../../preferences/ModelsFetcher";
 import { Guide } from "../Guide";
 import { ANALYTICS_EVENTS, getAnalyticsService } from "../../analytics";
 import { refreshPaperChatNotice } from "../../providers/PaperChatNoticeService";
+import { refreshPaperChatAnnouncements } from "../../providers/PaperChatAnnouncementsService";
+import { getChatAnnouncementsController } from "./ChatAnnouncementsController";
 import {
   getReadingLoopService,
   type ReadingLoopSnapshot,
@@ -1719,6 +1721,7 @@ function cleanupPanelIntegrations(
     authListenerDisposers.get(container)?.();
     authListenerDisposers.delete(container);
   }
+  getChatAnnouncementsController(container)?.pauseBannerExposure();
   NextQuestionHintController.detach(container);
   cleanupReadingLoopIntegration(container);
 }
@@ -2325,8 +2328,16 @@ export function showPanel(source: ChatPanelOpenSource = "unknown"): void {
     updateToolbarButtonState(true);
   }
 
+  const activeContainer =
+    currentPanelMode === "sidebar" ? chatContainer : floatingContainer;
   if (getProviderManager().getActiveProviderId() === "paperchat") {
     void refreshPaperChatNotice();
+    getChatAnnouncementsController(activeContainer)?.sync();
+    void refreshPaperChatAnnouncements().then(() => {
+      getChatAnnouncementsController(activeContainer)?.sync();
+    });
+  } else {
+    getChatAnnouncementsController(activeContainer)?.sync();
   }
 
   panelVisibleSince = Date.now();

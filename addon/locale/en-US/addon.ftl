@@ -475,3 +475,16 @@ paperchat-chat-message-token-usage-input = Input tokens:
 paperchat-chat-message-token-usage-cached = Cached tokens:
 paperchat-chat-message-token-usage-output = Output tokens:
 paperchat-chat-message-token-usage-total = Total tokens:
+
+paperchat-chat-announcements-title = Announcements
+paperchat-chat-announcements-empty = No announcements right now.
+paperchat-chat-announcements-unread-tooltip = Announcements ({ $count } unread)
+paperchat-chat-announcements-view-details = Details
+paperchat-chat-announcements-dismiss = Dismiss announcement
+paperchat-chat-announcements-close = Close
+paperchat-chat-announcements-new = New
+paperchat-chat-announcements-type-default = Notice
+paperchat-chat-announcements-type-ongoing = Ongoing
+paperchat-chat-announcements-type-success = Resolved
+paperchat-chat-announcements-type-warning = Notice
+paperchat-chat-announcements-type-error = Alert

@@ -1,0 +1,34 @@
+<svg
+  width="24"
+  height="24"
+  viewBox="0 0 48 48"
+  fill="none"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <style>
+    svg {
+      color: #334155;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        color: #e5e7eb;
+      }
+    }
+  </style>
+  <path
+    d="M24 6C16.268 6 10 12.268 10 20V31L6 36H42L38 31V20C38 12.268 31.732 6 24 6Z"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="4"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M19 36C19.6 39.4 21.6 41.5 24 41.5C26.4 41.5 28.4 39.4 29 36"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="4"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

@@ -33,6 +33,7 @@ pref("reasoningEffort", "default");
 pref("paperchatBaseUrlOverride", "");
 pref("paperchatRemoteSiteBaseUrl", "");
 pref("paperchatRemoteAnalyticsHost", "");
+pref("paperchatAnnouncementState", "");
 
 // UI Settings
 pref("panelMode", "sidebar");

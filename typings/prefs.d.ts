@@ -35,6 +35,7 @@ declare namespace _ZoteroTypes {
       "paperchatBaseUrlOverride": string;
       "paperchatRemoteSiteBaseUrl": string;
       "paperchatRemoteAnalyticsHost": string;
+      "paperchatAnnouncementState": string;
       "panelMode": string;
       "debugContextExportEnabled": boolean;
       "readerSelectionEntryEnabled": boolean;

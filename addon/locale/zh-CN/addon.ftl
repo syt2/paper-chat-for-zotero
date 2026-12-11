@@ -475,3 +475,16 @@ paperchat-chat-message-token-usage-input = 输入 Token:
 paperchat-chat-message-token-usage-cached = 缓存命中 Token:
 paperchat-chat-message-token-usage-output = 输出 Token:
 paperchat-chat-message-token-usage-total = 合计 Token:
+
+paperchat-chat-announcements-title = 系统公告
+paperchat-chat-announcements-empty = 暂无系统公告
+paperchat-chat-announcements-unread-tooltip = 系统公告（{ $count } 条未读）
+paperchat-chat-announcements-view-details = 查看详情
+paperchat-chat-announcements-dismiss = 关闭公告
+paperchat-chat-announcements-close = 关闭
+paperchat-chat-announcements-new = 新
+paperchat-chat-announcements-type-default = 通知
+paperchat-chat-announcements-type-ongoing = 进行中
+paperchat-chat-announcements-type-success = 已恢复
+paperchat-chat-announcements-type-warning = 提醒
+paperchat-chat-announcements-type-error = 重要

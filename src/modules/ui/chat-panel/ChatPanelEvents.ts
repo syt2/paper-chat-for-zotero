@@ -37,6 +37,10 @@ import {
   updateAccountQuotaDetails,
   bindAccountQuotaPopover,
 } from "./ChatPanelChrome";
+import {
+  createChatAnnouncementsController,
+  getChatAnnouncementsController,
+} from "./ChatAnnouncementsController";
 import { getPref, setPref } from "../../../utils/prefs";
 import { showChatPanelToast } from "./ChatPanelToast";
 import {
@@ -1262,6 +1266,12 @@ export function setupEventHandlers(context: ChatPanelContext): () => void {
       authManager.formatBalance(),
     );
   });
+
+  const announcementsController = createChatAnnouncementsController(container);
+  announcementsController.bind();
+  announcementsController.sync();
+  void announcementsController.refresh();
+  disposers.push(() => announcementsController.dispose());
 
   // Send button
   sendButton?.addEventListener("click", async () => {
@@ -2716,6 +2726,14 @@ export function updateUserBarDisplay(
       activeProviderId === "paperchat" && !authManager.isLoggedIn();
     headerLogin.style.display = showLogin ? "inline-flex" : "none";
     headerLogin.disabled = !showLogin;
+  }
+
+  const announcementsController = getChatAnnouncementsController(container);
+  if (announcementsController) {
+    announcementsController.sync();
+    if (activeProviderId === "paperchat") {
+      void announcementsController.refresh();
+    }
   }
 
   if (activeProviderId !== "paperchat") {

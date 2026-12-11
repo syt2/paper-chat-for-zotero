@@ -696,6 +696,97 @@ export function createChatContainer(
   headerLogin.textContent = getString("user-panel-login-btn");
   header.appendChild(headerLogin);
 
+  const announcementBtn = createElement(
+    doc,
+    "button",
+    { display: "none" },
+    {
+      id: "chat-announcement-btn",
+      type: "button",
+      disabled: "true",
+      title: getString("chat-announcements-title"),
+      "aria-label": getString("chat-announcements-title"),
+      "aria-haspopup": "dialog",
+      "aria-expanded": "false",
+    },
+  );
+  announcementBtn.appendChild(
+    createElement(
+      doc,
+      "img",
+      {
+        width: "15px",
+        height: "15px",
+        display: "block",
+        pointerEvents: "none",
+      },
+      {
+        src: `chrome://${config.addonRef}/content/icons/announcement.svg`,
+        alt: "",
+      },
+    ),
+  );
+  const announcementUnreadDot = createElement(
+    doc,
+    "span",
+    { display: "none" },
+    {
+      id: "chat-announcement-unread-dot",
+      class: "chat-announcement-unread-dot",
+      hidden: "true",
+    },
+  );
+  announcementBtn.appendChild(announcementUnreadDot);
+  header.appendChild(announcementBtn);
+
+  const announcementsPopover = createElement(
+    doc,
+    "div",
+    { display: "none" },
+    {
+      id: "chat-announcements-popover",
+      role: "dialog",
+      "aria-label": getString("chat-announcements-title"),
+    },
+  );
+  const announcementsPopoverHeader = createElement(
+    doc,
+    "div",
+    {},
+    { id: "chat-announcements-popover-header" },
+  );
+  const announcementsPopoverTitle = createElement(
+    doc,
+    "span",
+    {},
+    { id: "chat-announcements-popover-title" },
+  );
+  announcementsPopoverTitle.textContent = getString("chat-announcements-title");
+  const announcementsCloseBtn = createElement(
+    doc,
+    "button",
+    {},
+    {
+      id: "chat-announcements-close",
+      type: "button",
+      title: getString("chat-announcements-close"),
+      "aria-label": getString("chat-announcements-close"),
+    },
+  );
+  announcementsCloseBtn.textContent = "×";
+  announcementsPopoverHeader.appendChild(announcementsPopoverTitle);
+  announcementsPopoverHeader.appendChild(announcementsCloseBtn);
+
+  const announcementsPopoverBody = createElement(
+    doc,
+    "div",
+    {},
+    { id: "chat-announcements-popover-body" },
+  );
+  announcementsPopover.appendChild(announcementsPopoverHeader);
+  announcementsPopover.appendChild(announcementsPopoverBody);
+  header.appendChild(announcementsPopover);
+
   const balanceWarning = createElement(
     doc,
     "div",
@@ -716,6 +807,54 @@ export function createChatContainer(
     },
   );
   balanceWarning.appendChild(balanceWarningButton);
+
+  const announcementBanner = createElement(
+    doc,
+    "div",
+    { display: "none" },
+    {
+      id: "chat-announcement-banner",
+      role: "status",
+      "aria-live": "polite",
+    },
+  );
+  const announcementBannerBadge = createElement(
+    doc,
+    "span",
+    {},
+    { id: "chat-announcement-banner-badge" },
+  );
+  const announcementBannerText = createElement(
+    doc,
+    "button",
+    {},
+    { id: "chat-announcement-banner-text", type: "button" },
+  );
+  const announcementBannerDetails = createElement(
+    doc,
+    "button",
+    {},
+    { id: "chat-announcement-banner-details", type: "button" },
+  );
+  announcementBannerDetails.textContent = getString(
+    "chat-announcements-view-details",
+  );
+  const announcementBannerClose = createElement(
+    doc,
+    "button",
+    {},
+    {
+      id: "chat-announcement-banner-close",
+      type: "button",
+      title: getString("chat-announcements-dismiss"),
+      "aria-label": getString("chat-announcements-dismiss"),
+    },
+  );
+  announcementBannerClose.textContent = "×";
+  announcementBanner.appendChild(announcementBannerBadge);
+  announcementBanner.appendChild(announcementBannerText);
+  announcementBanner.appendChild(announcementBannerDetails);
+  announcementBanner.appendChild(announcementBannerClose);
 
   const chatViewport = createElement(
     doc,
@@ -1567,6 +1706,7 @@ export function createChatContainer(
   root.appendChild(dragBar);
   root.appendChild(header);
   root.appendChild(balanceWarning);
+  root.appendChild(announcementBanner);
   root.appendChild(readingLoopStrip);
   chatViewport.appendChild(chatHistory);
   chatViewport.appendChild(executionPlanPanel);

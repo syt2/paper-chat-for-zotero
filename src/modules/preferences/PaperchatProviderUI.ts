@@ -46,6 +46,7 @@ import {
   resetPaperChatNoticeCache,
   setPaperChatNoticeDebugOverride,
 } from "../providers/PaperChatNoticeService";
+import { resetPaperChatAnnouncementsCache } from "../providers/PaperChatAnnouncementsService";
 
 const TIER_MODEL_SELECTORS: Record<PaperChatTier, string> = {
   "paperchat-promo": "pref-paperchat-promo-model",
@@ -309,6 +310,7 @@ function applyPaperChatServiceChange(doc: Document): void {
   getProviderManager().refresh(true);
   populatePaperchatModels(doc);
   resetPaperChatNoticeCache();
+  resetPaperChatAnnouncementsCache();
   renderPaperChatNotice(doc);
   void refreshPaperChatNoticeUI(doc);
   syncPaperChatBaseUrlDebugUI(doc);

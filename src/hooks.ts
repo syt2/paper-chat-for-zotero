@@ -16,6 +16,7 @@ import { getAuthManager, destroyAuthManager } from "./modules/auth";
 import { destroyProviderManager } from "./modules/providers";
 import { syncPaperChatEndpoints } from "./modules/providers/PaperChatEndpointSync";
 import { resetPaperChatNoticeCache } from "./modules/providers/PaperChatNoticeService";
+import { resetPaperChatAnnouncementsCache } from "./modules/providers/PaperChatAnnouncementsService";
 import {
   initAISummary,
   getAISummaryManager,
@@ -126,6 +127,7 @@ async function onStartup() {
       onSiteBaseUrlChanged: (previousBaseUrl) => {
         authManager.migratePaperChatBaseUrl(previousBaseUrl);
         resetPaperChatNoticeCache();
+        resetPaperChatAnnouncementsCache();
       },
       onAnalyticsHostChanged: () => {
         refreshAnalyticsEndpoint();
