@@ -448,7 +448,7 @@ export type GetPdfSelectionArgs = Record<string, never>;
 // 搜索 Zotero 库的参数
 export interface SearchItemsArgs {
   query: string;
-  field?: "title" | "creator" | "tag" | "abstract" | "everywhere"; // 搜索范围
+  field?: "title" | "creator" | "tag" | "abstract" | "semantic" | "everywhere"; // 搜索范围
   itemType?: string; // 条目类型筛选
   collectionKey?: string; // 限定在某个分类内搜索
   limit?: number;

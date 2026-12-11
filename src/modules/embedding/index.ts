@@ -2,6 +2,24 @@
  * Embedding Module - RAG and semantic search capabilities
  */
 
+// Lightweight library-wide summary vector index
+export {
+  LibrarySummaryIndex,
+  getLibrarySummaryIndex,
+  destroyLibrarySummaryIndex,
+  resetLibrarySummaryIndexForTests,
+  buildItemSummaryCard,
+  fuseHybridLibraryResults,
+} from "./LibrarySummaryIndex";
+export type {
+  ItemSummaryCard,
+  BuildSummaryCardOptions,
+  LibrarySummarySearchParams,
+  LibrarySummarySearchOutcome,
+  LibrarySummarySearchService,
+  HybridFusedItem,
+} from "./LibrarySummaryIndex";
+
 // Main service
 export { RAGService, getRAGService, destroyRAGService } from "./RAGService";
 

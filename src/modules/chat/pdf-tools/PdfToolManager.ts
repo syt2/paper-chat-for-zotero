@@ -821,7 +821,7 @@ export class PdfToolManager {
         function: {
           name: "search_items",
           description:
-            "Search for items in Zotero library by keyword across titles, authors, tags, abstracts, or metadata. Optionally restrict to a specific collectionKey for faster scoped screening.",
+            "Search for items in Zotero library across titles, authors, tags, abstracts, or semantic paper summaries (default everywhere automatically fuses keyword + lightweight summary vectors via RRF when an embedding provider is available). Optionally restrict to a collectionKey.",
           parameters: {
             type: "object",
             properties: {
@@ -832,8 +832,15 @@ export class PdfToolManager {
               field: {
                 type: "string",
                 description:
-                  "Search scope: title (titles only), creator (authors only), tag (exact tag match), abstract (abstract text), everywhere (title/creator/year). Default: everywhere",
-                enum: ["title", "creator", "tag", "abstract", "everywhere"],
+                  "Search scope: title (titles only), creator (authors only), tag (exact tag match), abstract (abstract text), semantic (fuzzy conceptual/cross-lingual summary vector discovery), everywhere (hybrid metadata + summary vectors). Default: everywhere",
+                enum: [
+                  "title",
+                  "creator",
+                  "tag",
+                  "abstract",
+                  "semantic",
+                  "everywhere",
+                ],
               },
               itemType: {
                 type: "string",

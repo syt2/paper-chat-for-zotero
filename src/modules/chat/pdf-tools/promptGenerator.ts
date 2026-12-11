@@ -137,7 +137,7 @@ ${webSearchLine}
 - get_note_content: Get the full content of a specific note
 - download: Download a public HTTP or HTTPS file up to 200 MiB into Zotero or the system Downloads folder when the user asks to save or import it
 - get_annotations: Read PDF annotations saved in Zotero
-- search_items: Search Zotero items by title, author, tag, abstract, or metadata (supports collectionKey)
+- search_items: Search Zotero items by metadata, abstract, or fuzzy conceptual/cross-lingual summary vectors (hybrid by default; supports field="semantic" and collectionKey)
 - search_fulltext: Stage-1 PDF full-text screening across the library or a scoped collectionKey / itemKeys (supports synonym queries)
 - list_saved_searches / run_saved_search: Discover and execute the user's own saved searches
 - get_collections: List Zotero collections
@@ -242,7 +242,7 @@ ${webSearchLine}
 - download: Download a public HTTP or HTTPS file up to 200 MiB into Zotero or the system Downloads folder when the user asks to save or import it
 - get_annotations: Read PDF annotations saved in Zotero
 - get_pdf_selection: Read the user's current PDF selection
-- search_items: Search Zotero items by metadata or abstract (supports collectionKey)
+- search_items: Search Zotero items by metadata, abstract, or fuzzy summary vectors (hybrid by default; supports field="semantic" and collectionKey)
 - search_fulltext: Stage-1 PDF full-text screening across the library or a scoped collectionKey / itemKeys (supports synonym queries)
 - list_saved_searches / run_saved_search: Discover and run the user's saved searches
 - get_collections: List Zotero collections

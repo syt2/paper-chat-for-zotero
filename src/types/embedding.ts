@@ -211,3 +211,46 @@ export const EMBEDDING_MODELS: Record<
     maxInputTokens: 8192,
   },
 };
+
+/**
+ * Provenance of the text used to embed a library item summary card
+ */
+export type LibrarySummarySource =
+  | "metadata"
+  | "pdf_head"
+  | "note_fallback"
+  | "filename";
+
+/**
+ * Stored lightweight per-item summary vector entry (1 vector per paper)
+ */
+export interface LibrarySummaryVectorEntry {
+  /** Composite primary key: libraryId:itemKey:modelId */
+  id: string;
+  /** Zotero library ID */
+  libraryID: number;
+  /** Zotero parent item key */
+  itemKey: string;
+  /** Embedding model identifier */
+  modelId: string;
+  /** Deterministic hash of summaryText for incremental updates */
+  contentHash: string;
+  /** Provenance tier used to build summaryText */
+  source: LibrarySummarySource;
+  /** Compact summary text embedded for this paper */
+  summaryText: string;
+  /** Embedding vector */
+  vector: number[];
+  /** Last update timestamp (ms) */
+  updatedAt: number;
+}
+
+/**
+ * Search hit returned by the lightweight library summary vector index
+ */
+export interface LibrarySummarySearchResult {
+  itemKey: string;
+  score: number;
+  source: LibrarySummarySource;
+  summaryText: string;
+}

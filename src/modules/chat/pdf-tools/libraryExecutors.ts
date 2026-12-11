@@ -34,6 +34,11 @@ import type {
 import { getErrorMessage, getItemTitleSmart } from "../../../utils/common";
 import { markdownToNoteHtml } from "../../../utils/markdownToNoteHtml";
 import { collectSearchQueries } from "./localPaperSearch";
+import {
+  fuseHybridLibraryResults,
+  type LibrarySummarySearchOutcome,
+  type LibrarySummarySearchService,
+} from "../../embedding/LibrarySummaryIndex";
 
 const PAPERCHAT_NOTES_TITLE = "PaperChat Notes";
 
@@ -411,7 +416,9 @@ function formatItemSummaryLine(item: Zotero.Item, index: number): string {
 function resolveCollectionItemScope(
   libraryID: number,
   collectionKey: string,
-): { name: string; itemIds: Set<number> } | { error: string } {
+):
+  | { name: string; itemIds: Set<number>; itemKeys: Set<string> }
+  | { error: string } {
   const collection = Zotero.Collections.getByLibraryAndKey(
     libraryID,
     collectionKey,
@@ -422,17 +429,48 @@ function resolveCollectionItemScope(
     };
   }
   const childItems = collection.getChildItems() || [];
+  const regularChildren = childItems.filter(
+    (item) =>
+      item &&
+      !item.isAttachment?.() &&
+      !item.isNote?.() &&
+      !item.isAnnotation?.(),
+  );
   return {
     name: collection.name,
     itemIds: new Set(childItems.map((item) => item.id)),
+    itemKeys: new Set(regularChildren.map((item) => item.key).filter(Boolean)),
   };
 }
 
+async function trySearchLibrarySummaries(
+  params: {
+    query: string;
+    libraryID: number;
+    allowedItemKeys: ReadonlySet<string> | null;
+    itemType?: string;
+    limit: number;
+  },
+  injectedService?: LibrarySummarySearchService,
+): Promise<LibrarySummarySearchOutcome | null> {
+  try {
+    const service =
+      injectedService ||
+      (
+        await import("../../embedding/LibrarySummaryIndex")
+      ).getLibrarySummaryIndex();
+    return await service.search(params);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * 执行 search_items - 搜索 Zotero 库（支持限定分类与摘要字段）
+ * 执行 search_items - 搜索 Zotero 库（支持限定分类、摘要字段及可选轻量摘要向量 Hybrid RRF 融合）
  */
 export async function executeSearchItems(
   args: SearchItemsArgs,
+  summarySearchService?: LibrarySummarySearchService,
 ): Promise<string> {
   const {
     query,
@@ -449,7 +487,11 @@ export async function executeSearchItems(
 
   const libraryID = Zotero.Libraries.userLibraryID;
   const trimmedCollectionKey = collectionKey?.trim();
-  let collectionScope: { name: string; itemIds: Set<number> } | null = null;
+  let collectionScope: {
+    name: string;
+    itemIds: Set<number>;
+    itemKeys: Set<string>;
+  } | null = null;
   if (trimmedCollectionKey) {
     const resolved = resolveCollectionItemScope(
       libraryID,
@@ -459,6 +501,46 @@ export async function executeSearchItems(
       return resolved.error;
     }
     collectionScope = resolved;
+  }
+
+  const scopeSuffix = collectionScope
+    ? ` in collection "${collectionScope.name}"`
+    : "";
+
+  // Explicit semantic discovery mode (falls back to keyword search if embedding unavailable)
+  if (field === "semantic") {
+    const semanticOutcome = await trySearchLibrarySummaries(
+      {
+        query,
+        libraryID,
+        allowedItemKeys: collectionScope ? collectionScope.itemKeys : null,
+        itemType,
+        limit: limitedLimit,
+      },
+      summarySearchService,
+    );
+
+    if (semanticOutcome?.available && semanticOutcome.results.length > 0) {
+      const lines: string[] = [];
+      for (const hit of semanticOutcome.results) {
+        const item = getItemByKey(hit.itemKey, libraryID);
+        if (!item || item.isAttachment?.() || item.isNote?.()) continue;
+        const baseLine = formatItemSummaryLine(item, lines.length);
+        lines.push(`${baseLine} [semantic: ${Math.round(hit.score * 100)}%]`);
+      }
+
+      if (lines.length > 0) {
+        const statusNote =
+          semanticOutcome.syncing &&
+          semanticOutcome.indexedCount < semanticOutcome.totalCount
+            ? `\n\nNote: Semantic summary index has ${semanticOutcome.indexedCount}/${semanticOutcome.totalCount} papers indexed (syncing remaining in background).`
+            : "";
+        const header = `Semantic summary results for "${query}"${scopeSuffix} (showing ${lines.length} matches):\n\n`;
+        return header + lines.join("\n") + statusNote;
+      }
+    }
+
+    // If semantic index is warming up or unavailable, fall through to lexical search so the user still gets results.
   }
 
   // 创建搜索
@@ -478,6 +560,7 @@ export async function executeSearchItems(
     case "abstract":
       search.addCondition("abstractNote", "contains", query);
       break;
+    case "semantic":
     case "everywhere":
     default:
       search.addCondition("quicksearch-titleCreatorYear", "contains", query);
@@ -495,9 +578,72 @@ export async function executeSearchItems(
     itemIDs = itemIDs.filter((id) => collectionScope!.itemIds.has(id));
   }
 
-  const scopeSuffix = collectionScope
-    ? ` in collection "${collectionScope.name}"`
-    : "";
+  // Hybrid RRF fusion for default "everywhere" search when lightweight summary vectors are available
+  if (field === "everywhere") {
+    const semanticOutcome = await trySearchLibrarySummaries(
+      {
+        query,
+        libraryID,
+        allowedItemKeys: collectionScope ? collectionScope.itemKeys : null,
+        itemType,
+        limit: limitedLimit,
+      },
+      summarySearchService,
+    );
+
+    if (semanticOutcome?.available && semanticOutcome.results.length > 0) {
+      const rawLexicalItems =
+        itemIDs && itemIDs.length > 0
+          ? await Zotero.Items.getAsync(itemIDs.slice(0, limitedLimit))
+          : [];
+      const regularLexicalItems = rawLexicalItems.filter(
+        (item) =>
+          item &&
+          !item.isAttachment?.() &&
+          !item.isNote?.() &&
+          !item.isAnnotation?.(),
+      );
+      const itemByKey = new Map<string, Zotero.Item>();
+      for (const item of regularLexicalItems) {
+        itemByKey.set(item.key, item);
+      }
+
+      const fused = fuseHybridLibraryResults({
+        lexicalKeys: regularLexicalItems.map((item) => item.key),
+        semanticHits: semanticOutcome.results,
+        limit: limitedLimit,
+      });
+
+      const lines: string[] = [];
+      for (const entry of fused) {
+        const item =
+          itemByKey.get(entry.itemKey) ||
+          getItemByKey(entry.itemKey, libraryID);
+        if (!item || item.isAttachment?.() || item.isNote?.()) continue;
+        const baseLine = formatItemSummaryLine(item, lines.length);
+        lines.push(
+          entry.matchKind === "semantic"
+            ? `${baseLine} [semantic match]`
+            : baseLine,
+        );
+      }
+
+      if (lines.length > 0) {
+        const totalMatches = Math.max(
+          lines.length,
+          (itemIDs?.length || 0) +
+            fused.filter((entry) => entry.matchKind === "semantic").length,
+        );
+        const statusNote =
+          semanticOutcome.syncing &&
+          semanticOutcome.indexedCount < semanticOutcome.totalCount
+            ? `\n\nNote: Semantic summary index has ${semanticOutcome.indexedCount}/${semanticOutcome.totalCount} papers indexed (syncing remaining in background).`
+            : "";
+        const header = `Search results for "${query}"${scopeSuffix} (showing ${lines.length} of ${totalMatches} matches, hybrid keyword + semantic):\n\n`;
+        return header + lines.join("\n") + statusNote;
+      }
+    }
+  }
 
   if (!itemIDs || itemIDs.length === 0) {
     return `No items found for query "${query}"${field !== "everywhere" ? ` in field "${field}"` : ""}${scopeSuffix}${itemType ? ` with type "${itemType}"` : ""}.`;

@@ -12,6 +12,9 @@ import type {
   SemanticSearchOptions,
   ItemIndexStatus,
   AccessRecord,
+  LibrarySummarySource,
+  LibrarySummaryVectorEntry,
+  LibrarySummarySearchResult,
 } from "../../types/embedding";
 import { cosineSimilarity } from "./utils/cosine";
 import { getErrorMessage } from "../../utils/common";
@@ -36,6 +39,20 @@ interface ZoteroDBConnection {
 export class VectorStore {
   private db: ZoteroDBConnection | null = null;
   private initPromise: Promise<void> | null = null;
+  private writeQueue: Promise<void> = Promise.resolve();
+
+  /**
+   * Serialize write operations on the single SQLite connection so concurrent
+   * callers never collide on BEGIN TRANSACTION / COMMIT.
+   */
+  private enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.writeQueue.then(task, task);
+    this.writeQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
 
   /**
    * Initialize the SQLite database
@@ -63,9 +80,9 @@ export class VectorStore {
       const subDir = PathUtils.join(dataDir, DB_DIR);
       await IOUtils.makeDirectory(subDir, { ignoreExisting: true });
 
-      // Create database connection
+      // Create database connection (assign this.db only AFTER all schema DDL completes
+      // so concurrent callers awaiting init() never query tables before CREATE TABLE finishes)
       const db: ZoteroDBConnection = new Zotero.DBConnection(getDBPath());
-      this.db = db;
 
       // Create vectors table
       await db.queryAsync(`
@@ -109,6 +126,27 @@ export class VectorStore {
         ON access_records (last_accessed_at)
       `);
 
+      // Lightweight per-paper summary vectors for library-wide fuzzy discovery
+      await db.queryAsync(`
+        CREATE TABLE IF NOT EXISTS library_summary_vectors (
+          id TEXT PRIMARY KEY,
+          library_id INTEGER NOT NULL,
+          item_key TEXT NOT NULL,
+          model_id TEXT NOT NULL,
+          content_hash TEXT NOT NULL,
+          source TEXT NOT NULL,
+          summary_text TEXT NOT NULL,
+          vector BLOB NOT NULL,
+          updated_at INTEGER NOT NULL
+        )
+      `);
+
+      await db.queryAsync(`
+        CREATE INDEX IF NOT EXISTS idx_library_summary_lib_model
+        ON library_summary_vectors (library_id, model_id)
+      `);
+
+      this.db = db;
       ztoolkit.log("[VectorStore] SQLite database initialized successfully");
     } catch (error) {
       ztoolkit.log(
@@ -175,46 +213,47 @@ export class VectorStore {
       return;
     }
 
-    const db = await this.ensureInit();
+    return this.enqueueWrite(async () => {
+      const db = await this.ensureInit();
 
-    try {
-      await db.queryAsync("BEGIN TRANSACTION");
-
-      for (const entry of entries) {
-        const vectorBlob = this.vectorToBlob(entry.vector);
-        const metadata = JSON.stringify(entry.metadata);
-
-        await db.queryAsync(
-          `INSERT OR REPLACE INTO vectors
-           (id, item_key, model_id, chunk_index, text, vector, metadata, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            entry.id,
-            entry.itemKey,
-            entry.modelId,
-            entry.chunkIndex,
-            entry.text,
-            vectorBlob,
-            metadata,
-            entry.createdAt,
-          ],
-        );
-      }
-
-      await db.queryAsync("COMMIT");
-      ztoolkit.log(`[VectorStore] Upserted ${entries.length} entries`);
-    } catch (error) {
-      // Attempt rollback, but don't let rollback errors mask the original error
       try {
-        await db.queryAsync("ROLLBACK");
-      } catch (rollbackError) {
-        ztoolkit.log(
-          "[VectorStore] ROLLBACK failed:",
-          getErrorMessage(rollbackError),
-        );
+        await db.queryAsync("BEGIN TRANSACTION");
+
+        for (const entry of entries) {
+          const vectorBlob = this.vectorToBlob(entry.vector);
+          const metadata = JSON.stringify(entry.metadata);
+
+          await db.queryAsync(
+            `INSERT OR REPLACE INTO vectors
+             (id, item_key, model_id, chunk_index, text, vector, metadata, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              entry.id,
+              entry.itemKey,
+              entry.modelId,
+              entry.chunkIndex,
+              entry.text,
+              vectorBlob,
+              metadata,
+              entry.createdAt,
+            ],
+          );
+        }
+
+        await db.queryAsync("COMMIT");
+        ztoolkit.log(`[VectorStore] Upserted ${entries.length} entries`);
+      } catch (error) {
+        try {
+          await db.queryAsync("ROLLBACK");
+        } catch (rollbackError) {
+          ztoolkit.log(
+            "[VectorStore] ROLLBACK failed:",
+            getErrorMessage(rollbackError),
+          );
+        }
+        throw error;
       }
-      throw error;
-    }
+    });
   }
 
   /**
@@ -304,23 +343,35 @@ export class VectorStore {
    * Delete all entries for an item (all models)
    */
   async delete(itemKey: string): Promise<void> {
-    const db = await this.ensureInit();
-    await db.queryAsync("DELETE FROM vectors WHERE item_key = ?", [itemKey]);
-    ztoolkit.log(`[VectorStore] Deleted all entries for item: ${itemKey}`);
+    return this.enqueueWrite(async () => {
+      const db = await this.ensureInit();
+      await db.queryAsync("DELETE FROM vectors WHERE item_key = ?", [itemKey]);
+      await db.queryAsync(
+        "DELETE FROM library_summary_vectors WHERE item_key = ?",
+        [itemKey],
+      );
+      ztoolkit.log(`[VectorStore] Deleted all entries for item: ${itemKey}`);
+    });
   }
 
   /**
    * Delete entries for an item with specific modelId
    */
   async deleteByModel(itemKey: string, modelId: string): Promise<void> {
-    const db = await this.ensureInit();
-    await db.queryAsync(
-      "DELETE FROM vectors WHERE item_key = ? AND model_id = ?",
-      [itemKey, modelId],
-    );
-    ztoolkit.log(
-      `[VectorStore] Deleted entries for item: ${itemKey}, model: ${modelId}`,
-    );
+    return this.enqueueWrite(async () => {
+      const db = await this.ensureInit();
+      await db.queryAsync(
+        "DELETE FROM vectors WHERE item_key = ? AND model_id = ?",
+        [itemKey, modelId],
+      );
+      await db.queryAsync(
+        "DELETE FROM library_summary_vectors WHERE item_key = ? AND model_id = ?",
+        [itemKey, modelId],
+      );
+      ztoolkit.log(
+        `[VectorStore] Deleted entries for item: ${itemKey}, model: ${modelId}`,
+      );
+    });
   }
 
   /**
@@ -395,9 +446,12 @@ export class VectorStore {
    * Clear all data
    */
   async clear(): Promise<void> {
-    const db = await this.ensureInit();
-    await db.queryAsync("DELETE FROM vectors");
-    ztoolkit.log("[VectorStore] All data cleared");
+    return this.enqueueWrite(async () => {
+      const db = await this.ensureInit();
+      await db.queryAsync("DELETE FROM vectors");
+      await db.queryAsync("DELETE FROM library_summary_vectors");
+      ztoolkit.log("[VectorStore] All data cleared");
+    });
   }
 
   /**
@@ -560,10 +614,169 @@ export class VectorStore {
     ztoolkit.log("[VectorStore] All access records cleared");
   }
 
+  // ===========================================
+  // Library Summary Vector Methods (1 vector / paper)
+  // ===========================================
+
+  async upsertLibrarySummaries(
+    entries: LibrarySummaryVectorEntry[],
+  ): Promise<void> {
+    if (entries.length === 0) {
+      return;
+    }
+
+    return this.enqueueWrite(async () => {
+      const db = await this.ensureInit();
+      try {
+        await db.queryAsync("BEGIN TRANSACTION");
+        for (const entry of entries) {
+          const vectorBlob = this.vectorToBlob(entry.vector);
+          await db.queryAsync(
+            `INSERT OR REPLACE INTO library_summary_vectors
+             (id, library_id, item_key, model_id, content_hash, source, summary_text, vector, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              entry.id,
+              entry.libraryID,
+              entry.itemKey,
+              entry.modelId,
+              entry.contentHash,
+              entry.source,
+              entry.summaryText,
+              vectorBlob,
+              entry.updatedAt,
+            ],
+          );
+        }
+        await db.queryAsync("COMMIT");
+      } catch (error) {
+        try {
+          await db.queryAsync("ROLLBACK");
+        } catch (rollbackError) {
+          ztoolkit.log(
+            "[VectorStore] Library summary ROLLBACK failed:",
+            getErrorMessage(rollbackError),
+          );
+        }
+        throw error;
+      }
+    });
+  }
+
+  async getLibrarySummaryHashes(
+    libraryID: number,
+    modelId: string,
+  ): Promise<Map<string, string>> {
+    const db = await this.ensureInit();
+    const rows =
+      (await db.queryAsync(
+        "SELECT item_key, content_hash FROM library_summary_vectors WHERE library_id = ? AND model_id = ?",
+        [libraryID, modelId],
+      )) || [];
+
+    const hashes = new Map<string, string>();
+    for (const row of rows) {
+      if (row.item_key && row.content_hash) {
+        hashes.set(String(row.item_key), String(row.content_hash));
+      }
+    }
+    return hashes;
+  }
+
+  async deleteLibrarySummaries(
+    libraryID: number,
+    modelId: string,
+    itemKeys: string[],
+  ): Promise<void> {
+    if (itemKeys.length === 0) {
+      return;
+    }
+    return this.enqueueWrite(async () => {
+      const db = await this.ensureInit();
+      const batchSize = 100;
+      for (let i = 0; i < itemKeys.length; i += batchSize) {
+        const batch = itemKeys.slice(i, i + batchSize);
+        const placeholders = batch.map(() => "?").join(", ");
+        await db.queryAsync(
+          `DELETE FROM library_summary_vectors WHERE library_id = ? AND model_id = ? AND item_key IN (${placeholders})`,
+          [libraryID, modelId, ...batch],
+        );
+      }
+    });
+  }
+
+  async searchLibrarySummaries(
+    queryVector: number[],
+    options: {
+      libraryID: number;
+      modelId: string;
+      topK?: number;
+      minScore?: number;
+      allowedItemKeys?: ReadonlySet<string> | null;
+    },
+  ): Promise<LibrarySummarySearchResult[]> {
+    const {
+      libraryID,
+      modelId,
+      topK = 20,
+      minScore = 0.55,
+      allowedItemKeys = null,
+    } = options;
+
+    if (!modelId || queryVector.length === 0) {
+      return [];
+    }
+
+    const db = await this.ensureInit();
+    const rows =
+      (await db.queryAsync(
+        "SELECT item_key, source, summary_text, vector FROM library_summary_vectors WHERE library_id = ? AND model_id = ?",
+        [libraryID, modelId],
+      )) || [];
+
+    const results: LibrarySummarySearchResult[] = [];
+    for (const row of rows) {
+      try {
+        const itemKey = String(row.item_key || "");
+        if (!itemKey) continue;
+        if (allowedItemKeys && !allowedItemKeys.has(itemKey)) {
+          continue;
+        }
+        if (!row.vector) continue;
+        const vector = this.blobToVector(row.vector);
+        if (vector.length === 0 || vector.length !== queryVector.length) {
+          continue;
+        }
+        const score = cosineSimilarity(queryVector, vector);
+        if (score >= minScore) {
+          results.push({
+            itemKey,
+            score,
+            source: (row.source || "metadata") as LibrarySummarySource,
+            summaryText: String(row.summary_text || ""),
+          });
+        }
+      } catch (error) {
+        ztoolkit.log(
+          "[VectorStore] Library summary similarity error:",
+          getErrorMessage(error),
+        );
+      }
+    }
+
+    results.sort((a, b) => b.score - a.score);
+    return results.slice(0, topK);
+  }
+
   /**
    * Close the database connection
    */
   async close(): Promise<void> {
+    try {
+      await this.writeQueue;
+    } catch {
+      // Pending write errors were already surfaced to their callers.
+    }
     if (this.initPromise) {
       try {
         await this.initPromise;
@@ -571,6 +784,7 @@ export class VectorStore {
         // A failed init has already reset state; close remains best-effort.
       }
     }
+    this.writeQueue = Promise.resolve();
 
     const db = this.db;
     this.db = null;

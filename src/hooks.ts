@@ -28,6 +28,7 @@ import {
   destroyRAGService,
   destroyVectorStore,
   destroyEmbeddingProviderFactory,
+  destroyLibrarySummaryIndex,
 } from "./modules/embedding";
 import {
   getStorageDatabase,
@@ -254,6 +255,7 @@ async function onShutdown(): Promise<void> {
   getAISummaryManager().destroy();
   destroyReadingLoopService();
   // Destroy Embedding/RAG
+  destroyLibrarySummaryIndex();
   destroyRAGService();
   destroyEmbeddingProviderFactory();
   await destroyVectorStore();
@@ -279,6 +281,12 @@ async function onAppShutdown(): Promise<void> {
     await stopChatSearchBackfillForShutdown();
   } catch (error) {
     ztoolkit.log("[Shutdown] Failed to stop chat search backfill:", error);
+  }
+
+  try {
+    destroyLibrarySummaryIndex();
+  } catch (error) {
+    ztoolkit.log("[Shutdown] Failed to stop LibrarySummaryIndex:", error);
   }
 
   try {
