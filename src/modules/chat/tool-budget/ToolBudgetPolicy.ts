@@ -161,7 +161,7 @@ export function getRemainingBudgetReminderNote(
       return "[Budget note: 1 local external-search call remaining in this turn. Plan to synthesize from gathered results soon.]";
     }
     if (remaining === 0) {
-      return "[Budget note: Local external-search budget for this turn is now exhausted (0 remaining). Do not call web_search or search_scholarly_sources again; synthesize from gathered results or use Zotero library tools.]";
+      return "[Budget note: Local external-search budget for this turn is now exhausted (0 remaining). Do not call local search tools again; synthesize from gathered results or use Zotero library tools (unless vendor-hosted web_search remains exposed and allowed).]";
     }
     return null;
   }

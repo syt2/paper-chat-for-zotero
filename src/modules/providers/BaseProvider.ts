@@ -232,6 +232,30 @@ export abstract class BaseProvider implements AIProvider {
     return providerId === "gemini" || modelId.includes("gemini");
   }
 
+  protected isClaudeModelTarget(): boolean {
+    const config = this._config as {
+      id?: string;
+      type?: string;
+      defaultModel?: string;
+      resolvedModelOverride?: string;
+    };
+    const providerId = (config.id || "").toLowerCase();
+    const providerType = (config.type || "").toLowerCase();
+    const modelId = (
+      config.resolvedModelOverride ||
+      config.defaultModel ||
+      ""
+    ).toLowerCase();
+    return (
+      providerId === "claude" ||
+      providerId === "anthropic" ||
+      providerType === "anthropic" ||
+      providerType === "claude" ||
+      modelId.includes("claude") ||
+      modelId.includes("anthropic")
+    );
+  }
+
   protected formatOpenAIMessages(
     messages: ChatMessage[],
     pdfAttachment?: PdfAttachment,
@@ -241,8 +265,10 @@ export abstract class BaseProvider implements AIProvider {
     );
     const firstUserIndex = filtered.findIndex((m) => m.role === "user");
     const firstNonSystemIndex = filtered.findIndex((m) => m.role !== "system");
+    const isGemini = this.isGeminiModelTarget();
+    const isClaude = this.isClaudeModelTarget();
     const demoteMidConversationSystemToUser =
-      this.isGeminiModelTarget() && firstNonSystemIndex >= 0;
+      (isGemini || isClaude) && firstNonSystemIndex >= 0;
 
     return filtered.map((msg, index) => {
       // Handle tool messages
@@ -337,10 +363,19 @@ export abstract class BaseProvider implements AIProvider {
       // messages[] gets hoisted into systemInstruction at position 0, busting the entire
       // conversation prefix cache. Demote mid-conversation system notices (e.g. tool recovery,
       // final-synthesis directives) to role:"user" so systemInstruction stays immutable.
+      // On Claude via OpenAI->Anthropic gateways, keep explicit cache-checkpoint
+      // and runtime-context messages intact, while demoting dynamic mid-turn
+      // system notices (tool recovery, final-synthesis) so top-level system stays cached.
+      const keepClaudeCheckpointSystem =
+        isClaude &&
+        (this.isPromptCacheCheckpointMessage(msg) ||
+          msg.id === "runtime-context" ||
+          msg.id === "runtime-context-history");
       if (
         demoteMidConversationSystemToUser &&
         msg.role === "system" &&
-        index > firstNonSystemIndex
+        index > firstNonSystemIndex &&
+        !keepClaudeCheckpointSystem
       ) {
         return {
           role: "user" as const,

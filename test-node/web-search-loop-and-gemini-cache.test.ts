@@ -382,4 +382,365 @@ describe("web_search/web_fetch loop circuit breaker & Gemini cache stability", f
     const gptFormatted = gptProvider.formatOpenAIMessages(messages);
     assert.equal(gptFormatted[4].role, "system");
   });
+
+  it("preserves permission_denied for scope-prohibited web_search even after scholarly search exhausts budget", async function () {
+    // Only search_scholarly_sources is in tools (scholarly_only scope); web_search was never authorized.
+    const tools: ToolDefinition[] = [createToolDef("search_scholarly_sources")];
+
+    let round = 0;
+    const seenToolMessages: ChatMessage[][] = [];
+
+    const provider = {
+      config: {
+        id: "paperchat",
+        type: "paperchat",
+        defaultModel: "__auto__",
+      },
+      getResolvedModel: () => "gemini-4-neon",
+      supportsToolCalling: () => true,
+      supportsHostedWebSearch: () => false,
+      chatCompletionWithTools: async (
+        messages: ChatMessage[],
+        _tools: ToolDefinition[],
+        _signal?: AbortSignal,
+        options?: { toolChoice?: "auto" | "none" },
+      ) => {
+        round += 1;
+        seenToolMessages.push(messages.map((m) => ({ ...m })));
+        if (options?.toolChoice === "none" || round >= 3) {
+          return {
+            content: "Done.",
+            toolCalls: [],
+            stopReason: "end_turn" as const,
+          };
+        }
+        if (round === 1) {
+          return {
+            content: "",
+            toolCalls: Array.from({ length: 8 }, (_, idx) => ({
+              id: `ss-${idx + 1}`,
+              type: "function" as const,
+              function: {
+                name: "search_scholarly_sources",
+                arguments: JSON.stringify({ query: `topic ${idx * 31}` }),
+              },
+            })),
+            stopReason: "tool_use" as const,
+          };
+        }
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "ss-over",
+              type: "function" as const,
+              function: {
+                name: "search_scholarly_sources",
+                arguments: JSON.stringify({ query: "extra scholarly" }),
+              },
+            },
+            {
+              id: "ws-forbidden",
+              type: "function" as const,
+              function: {
+                name: "web_search",
+                arguments: JSON.stringify({ query: "forbidden general web" }),
+              },
+            },
+          ],
+          stopReason: "tool_use" as const,
+        };
+      },
+    };
+
+    const runtime = new AgentRuntime(
+      {
+        updateSessionMeta: async () => undefined,
+        updateMessageContent: async () => undefined,
+        addMessage: async () => undefined,
+        replaceMessagesForSession: async () => undefined,
+        saveSession: async () => undefined,
+      } as any,
+      {
+        isSessionActive: () => false,
+        isSessionTracked: () => true,
+        formatToolCallCard: () => "",
+        generateId: (() => {
+          let seq = 0;
+          return () => `m-${++seq}`;
+        })(),
+      } as any,
+      {
+        createExecutionBatches: (requests: any[]) => [requests],
+        executeBatch: async (requests: any[]) =>
+          requests.map((req) => ({
+            toolCall: req.toolCall,
+            args: JSON.parse(req.toolCall.function.arguments || "{}"),
+            status: "completed" as const,
+            content: "Scholarly hit",
+          })),
+      },
+    );
+
+    const session = createSession();
+    const assistantMessage: ChatMessage = {
+      id: "assistant-scope",
+      role: "assistant",
+      content: "",
+      timestamp: Date.now(),
+    };
+    session.messages.push(assistantMessage);
+
+    await runtime.executeNonStreamingToolLoop({
+      sendingSession: session,
+      sessionRunId: "run-scope",
+      abortSignal: new AbortController().signal,
+      currentMessages: [
+        { id: "u-1", role: "user", content: "Query", timestamp: 1 },
+      ],
+      assistantMessage,
+      provider: provider as any,
+      tools,
+      requestTools: [
+        createToolDef("search_scholarly_sources"),
+        createToolDef("web_search"),
+      ],
+      logPrefix: "TestScope",
+    });
+
+    const round3Tools = seenToolMessages[2].filter((m) => m.role === "tool");
+    const ssOver = round3Tools.find((m) => m.tool_call_id === "ss-over");
+    const wsForbidden = round3Tools.find(
+      (m) => m.tool_call_id === "ws-forbidden",
+    );
+
+    assert.include(
+      ssOver?.content || "",
+      "Tool budget exhausted for search_scholarly_sources.",
+    );
+    assert.include(
+      wsForbidden?.content || "",
+      "Tool web_search is not authorized for execution in the current model round.",
+    );
+    assert.include(wsForbidden?.content || "", "Retryable: no");
+  });
+
+  it("demotes dynamic mid-turn system notices on Claude OpenAI-compatible gateways while keeping cache checkpoints and runtime context", function () {
+    const claudeProvider = new OpenAICompatibleProvider({
+      id: "paperchat",
+      name: "PaperChat",
+      type: "openai-compatible",
+      enabled: true,
+      apiKey: "test-key",
+      baseUrl: "https://example.test/v1",
+      defaultModel: "claude-sonnet-4-6",
+    }) as unknown as {
+      formatOpenAIMessages: (messages: ChatMessage[]) => Array<{
+        role: string;
+        content: unknown;
+      }>;
+    };
+
+    const messages: ChatMessage[] = [
+      {
+        id: "sys-0",
+        role: "system",
+        content: "Stable system prompt",
+        timestamp: 1,
+      },
+      { id: "u-1", role: "user", content: "Question", timestamp: 2 },
+      {
+        id: "cache-checkpoint-history",
+        role: "system",
+        content: "Prompt cache checkpoint.",
+        timestamp: 3,
+      },
+      {
+        id: "runtime-context-history",
+        role: "system",
+        content: "Earlier runtime context",
+        timestamp: 4,
+      },
+      {
+        id: "a-1",
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          {
+            id: "tc-1",
+            type: "function",
+            function: { name: "web_fetch", arguments: "{}" },
+          },
+        ],
+        timestamp: 5,
+      },
+      {
+        id: "t-1",
+        role: "tool",
+        tool_call_id: "tc-1",
+        content: "Error: Tool budget exhausted for web_fetch.",
+        timestamp: 6,
+      },
+      {
+        id: "sys-rec",
+        role: "system",
+        content: "Tool recovery notice:\nDo not repeat blocked calls.",
+        timestamp: 7,
+      },
+      {
+        id: "cache-checkpoint",
+        role: "system",
+        content: "Prompt cache checkpoint.",
+        timestamp: 8,
+      },
+      {
+        id: "runtime-context",
+        role: "system",
+        content: "Current runtime context",
+        timestamp: 9,
+      },
+    ];
+
+    const formatted = claudeProvider.formatOpenAIMessages(messages);
+    assert.equal(formatted[0].role, "system");
+    assert.equal(formatted[2].role, "system");
+    assert.equal(formatted[3].role, "system");
+    assert.equal(formatted[6].role, "user");
+    assert.include(String(formatted[6].content), "[System Notice]");
+    assert.include(String(formatted[6].content), "Tool recovery notice:");
+    assert.equal(formatted[7].role, "system");
+    assert.equal(formatted[8].role, "system");
+  });
+
+  it("keeps >10k tool outputs immutable across >6 tool calls on GPT/non-Gemini prefix-cache models", async function () {
+    const tools: ToolDefinition[] = [createToolDef("web_fetch")];
+    let round = 0;
+    const seenToolMessagesByRound: ChatMessage[][] = [];
+
+    const provider = {
+      config: {
+        id: "paperchat",
+        type: "paperchat",
+        defaultModel: "gpt-6.2-sol",
+        resolvedModelOverride: "gpt-6.2-sol",
+      },
+      getResolvedModel: () => "gpt-6.2-sol",
+      supportsToolCalling: () => true,
+      supportsHostedWebSearch: () => false,
+      chatCompletionWithTools: async (
+        messages: ChatMessage[],
+        _tools: ToolDefinition[],
+        _signal?: AbortSignal,
+        options?: { toolChoice?: "auto" | "none" },
+      ) => {
+        round += 1;
+        seenToolMessagesByRound.push(messages.map((m) => ({ ...m })));
+        if (options?.toolChoice === "none" || round >= 3) {
+          return {
+            content: "Synthesized GPT answer.",
+            toolCalls: [],
+            stopReason: "end_turn" as const,
+          };
+        }
+        if (round === 1) {
+          return {
+            content: "",
+            toolCalls: Array.from({ length: 4 }, (_, idx) => ({
+              id: `gpt-wf-${idx + 1}`,
+              type: "function" as const,
+              function: {
+                name: "web_fetch",
+                arguments: JSON.stringify({
+                  url: `https://example.org/gpt-${idx + 1}`,
+                }),
+              },
+            })),
+            stopReason: "tool_use" as const,
+          };
+        }
+        return {
+          content: "",
+          toolCalls: Array.from({ length: 4 }, (_, idx) => ({
+            id: `gpt-wf-${idx + 5}`,
+            type: "function" as const,
+            function: {
+              name: "web_fetch",
+              arguments: JSON.stringify({
+                url: `https://example.org/gpt-${idx + 5}`,
+              }),
+            },
+          })),
+          stopReason: "tool_use" as const,
+        };
+      },
+    };
+
+    const runtime = new AgentRuntime(
+      {
+        updateSessionMeta: async () => undefined,
+        updateMessageContent: async () => undefined,
+        addMessage: async () => undefined,
+        replaceMessagesForSession: async () => undefined,
+        saveSession: async () => undefined,
+      } as any,
+      {
+        isSessionActive: () => false,
+        isSessionTracked: () => true,
+        formatToolCallCard: () => "",
+        generateId: (() => {
+          let seq = 0;
+          return () => `gpt-m-${++seq}`;
+        })(),
+      } as any,
+      {
+        createExecutionBatches: (requests: any[]) => [requests],
+        executeBatch: async (requests: any[]) =>
+          requests.map((req) => ({
+            toolCall: req.toolCall,
+            args: JSON.parse(req.toolCall.function.arguments || "{}"),
+            status: "completed" as const,
+            content: `Large body for ${req.toolCall.id}: ${"B".repeat(12000)}`,
+          })),
+      },
+    );
+
+    const session = createSession();
+    const assistantMessage: ChatMessage = {
+      id: "assistant-gpt",
+      role: "assistant",
+      content: "",
+      timestamp: Date.now(),
+    };
+    session.messages.push(assistantMessage);
+
+    await runtime.executeNonStreamingToolLoop({
+      sendingSession: session,
+      sessionRunId: "run-gpt",
+      abortSignal: new AbortController().signal,
+      currentMessages: [
+        { id: "u-1", role: "user", content: "Compare 8 pages", timestamp: 1 },
+      ],
+      assistantMessage,
+      provider: provider as any,
+      tools,
+      requestTools: tools,
+      logPrefix: "TestGPT",
+    });
+
+    assert.equal(round, 3);
+    const wf1Round2 = seenToolMessagesByRound[1].find(
+      (m) => m.role === "tool" && m.tool_call_id === "gpt-wf-1",
+    );
+    const wf1Round3 = seenToolMessagesByRound[2].find(
+      (m) => m.role === "tool" && m.tool_call_id === "gpt-wf-1",
+    );
+    assert.isDefined(wf1Round2);
+    assert.isDefined(wf1Round3);
+    // Compacted once at creation time, never mutated after passing 6 total tool calls.
+    assert.include(
+      wf1Round2!.content,
+      "[Tool result compacted to preserve prompt cache and context budget]",
+    );
+    assert.equal(wf1Round2!.content, wf1Round3!.content);
+  });
 });

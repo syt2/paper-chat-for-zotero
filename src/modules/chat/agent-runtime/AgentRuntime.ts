@@ -245,7 +245,7 @@ interface ToolIterationParams {
   lockedToolItemKey?: string;
   currentItemLibraryID?: number;
   allowedToolNames: Set<string>;
-  searchBudgetExhausted?: boolean;
+  budgetExhaustedSearchTools?: ReadonlySet<string>;
   selectedSearchScope?: SelectedSearchScope;
   noteSummaryContext?: NoteSummaryContext;
   executeProviderRequest: ProviderRequestExecutor;
@@ -446,7 +446,7 @@ interface IterationControlState {
   forceFinalAnswer: boolean;
   toolsForRound: ToolDefinition[];
   allowedToolNames: Set<string>;
-  searchBudgetExhausted: boolean;
+  budgetExhaustedSearchTools: Set<string>;
   toolChoice: "auto" | "none";
 }
 
@@ -761,7 +761,8 @@ export class AgentRuntime {
             lockedToolItemKey,
             currentItemLibraryID,
             allowedToolNames: iterationControl.allowedToolNames,
-            searchBudgetExhausted: iterationControl.searchBudgetExhausted,
+            budgetExhaustedSearchTools:
+              iterationControl.budgetExhaustedSearchTools,
             selectedSearchScope,
             noteSummaryContext,
             executeProviderRequest,
@@ -1187,7 +1188,8 @@ export class AgentRuntime {
             lockedToolItemKey,
             currentItemLibraryID,
             allowedToolNames: iterationControl.allowedToolNames,
-            searchBudgetExhausted: iterationControl.searchBudgetExhausted,
+            budgetExhaustedSearchTools:
+              iterationControl.budgetExhaustedSearchTools,
             selectedSearchScope,
             noteSummaryContext,
             executeProviderRequest,
@@ -1906,7 +1908,7 @@ export class AgentRuntime {
       lockedToolItemKey,
       currentItemLibraryID,
       allowedToolNames,
-      searchBudgetExhausted = false,
+      budgetExhaustedSearchTools,
       selectedSearchScope,
       noteSummaryContext,
       executeProviderRequest,
@@ -2107,7 +2109,7 @@ export class AgentRuntime {
       reuseCompletedResults,
       currentItemKey,
       allowedToolNames,
-      searchBudgetExhausted,
+      budgetExhaustedSearchTools,
       noteSummaryContext,
       invalidSummaryCreateNoteCallIds,
       executionContext,
@@ -2490,8 +2492,9 @@ export class AgentRuntime {
               )
             : toolResult;
           const budgetReminder =
-            resultIdx === lastCompletedSearchResultIndex ||
-            resultIdx === lastCompletedFetchResultIndex
+            entry.kind !== "reused" &&
+            (resultIdx === lastCompletedSearchResultIndex ||
+              resultIdx === lastCompletedFetchResultIndex)
               ? getRemainingBudgetReminderNote(
                   executionResult,
                   postBatchBudgetState,
@@ -2745,7 +2748,7 @@ export class AgentRuntime {
     reuseCompletedResults: boolean = false,
     currentItemKey?: string | null,
     allowedToolNames?: Set<string>,
-    searchBudgetExhausted: boolean = false,
+    budgetExhaustedSearchTools?: ReadonlySet<string>,
     noteSummaryContext?: NoteSummaryContext,
     invalidSummaryCreateNoteCallIds: ReadonlySet<string> = new Set(),
     executionContext?: ToolSchedulerExecutionContext,
@@ -2781,7 +2784,8 @@ export class AgentRuntime {
       if (allowedToolNames && !allowedToolNames.has(toolCall.function.name)) {
         flushRunnableSegment();
         const blockedResult =
-          searchBudgetExhausted && isSearchToolName(toolCall.function.name)
+          budgetExhaustedSearchTools?.has(toolCall.function.name) &&
+          isSearchToolName(toolCall.function.name)
             ? createSearchBudgetExhaustedResult(
                 toolCall,
                 budgetLimits.maxWebSearchCallsPerTurn,
@@ -3765,15 +3769,22 @@ export class AgentRuntime {
       0,
       budgetLimits.maxWebSearchCallsPerTurn - searchBudget.webSearchCalls,
     );
+    const budgetExhaustedSearchTools = new Set<string>();
     const availableToolsForRound =
       remainingSearchCalls === 0
         ? tools.filter((tool) => {
             if (tool.function.name === "search_scholarly_sources") {
+              budgetExhaustedSearchTools.add(tool.function.name);
               return false;
             }
-            return !(
-              tool.function.name === "web_search" && !supportsHostedWebSearch
-            );
+            if (
+              tool.function.name === "web_search" &&
+              !supportsHostedWebSearch
+            ) {
+              budgetExhaustedSearchTools.add(tool.function.name);
+              return false;
+            }
+            return true;
           })
         : tools;
     return {
@@ -3787,7 +3798,7 @@ export class AgentRuntime {
           (tool) => tool.function.name,
         ),
       ),
-      searchBudgetExhausted: remainingSearchCalls === 0,
+      budgetExhaustedSearchTools,
       // Keep the catalog stable, but stop provider-hosted tools before they
       // execute server-side when this bounded loop must return its answer.
       toolChoice: forceFinalAnswer ? "none" : "auto",
@@ -3822,7 +3833,10 @@ export class AgentRuntime {
     for (const toolName of refreshed.allowedToolNames) {
       iterationControl.allowedToolNames.add(toolName);
     }
-    iterationControl.searchBudgetExhausted = refreshed.searchBudgetExhausted;
+    iterationControl.budgetExhaustedSearchTools.clear();
+    for (const toolName of refreshed.budgetExhaustedSearchTools) {
+      iterationControl.budgetExhaustedSearchTools.add(toolName);
+    }
   }
 
   private getMaxIterations(): number {
@@ -4250,9 +4264,7 @@ function createPresentationLocalIds(
 
 const TOOL_RESULT_COMPACTED_PREFIX =
   "[Tool result compacted to preserve prompt cache and context budget]";
-const TOOL_RESULT_FULL_KEEP_COUNT = 6;
 const TOOL_RESULT_COMPACT_CHAR_LIMIT = 10000;
-const TOOL_RESULT_SUMMARY_CHAR_LIMIT = 700;
 // Search results start with a URL catalog, so a 700-char preview can contain
 // almost no titles or snippets. Keep a larger deterministic preview for
 // DeepSeek while still compacting the transcript.
@@ -4271,10 +4283,15 @@ interface ToolContextStrategy {
   compactToolResultOnCreate: boolean;
 }
 
+// Keep <=10k-char tool results verbatim and compact oversized (>10k-char)
+// results once at creation time so earlier role:"tool" messages are never
+// rewritten in place. This preserves prefix prompt caches across Gemini, GPT,
+// Claude, Step, GLM, Kimi, MiniMax, and Qwen, and prevents OpenAI Responses
+// incremental transcript invalidation after >6 tool calls.
 const DEFAULT_TOOL_RESULT_COMPACTION_POLICY: ToolResultCompactionPolicy = {
-  keepFullCount: TOOL_RESULT_FULL_KEEP_COUNT,
+  keepFullCount: 0,
   compactCharLimit: TOOL_RESULT_COMPACT_CHAR_LIMIT,
-  summaryCharLimit: TOOL_RESULT_SUMMARY_CHAR_LIMIT,
+  summaryCharLimit: DEEPSEEK_TOOL_RESULT_SUMMARY_CHAR_LIMIT,
   stripAssistantToolCards: true,
 };
 
@@ -4288,15 +4305,7 @@ const DEEPSEEK_TOOL_RESULT_COMPACTION_POLICY: ToolResultCompactionPolicy = {
 const DEFAULT_TOOL_CONTEXT_STRATEGY: ToolContextStrategy = {
   compactionPolicy: DEFAULT_TOOL_RESULT_COMPACTION_POLICY,
   persistApiOnlyTranscript: true,
-  compactToolResultOnCreate: false,
-};
-
-// GPT/OpenAI-style models can keep the model transcript closer to the raw
-// tool exchange without needing DeepSeek's aggressive cache-stability path.
-const OPENAI_TOOL_CONTEXT_STRATEGY: ToolContextStrategy = {
-  compactionPolicy: DEFAULT_TOOL_RESULT_COMPACTION_POLICY,
-  persistApiOnlyTranscript: true,
-  compactToolResultOnCreate: false,
+  compactToolResultOnCreate: true,
 };
 
 const DEEPSEEK_TOOL_CONTEXT_STRATEGY: ToolContextStrategy = {
@@ -4305,31 +4314,18 @@ const DEEPSEEK_TOOL_CONTEXT_STRATEGY: ToolContextStrategy = {
   compactToolResultOnCreate: true,
 };
 
-// Gemini relies on implicit prefix caching across the whole transcript.
-// Compact oversized (>10k char) tool outputs once at creation time and never
-// rewrite earlier role:"tool" messages on later iterations.
-const GEMINI_TOOL_RESULT_COMPACTION_POLICY: ToolResultCompactionPolicy = {
-  keepFullCount: 0,
-  compactCharLimit: TOOL_RESULT_COMPACT_CHAR_LIMIT,
-  summaryCharLimit: DEEPSEEK_TOOL_RESULT_SUMMARY_CHAR_LIMIT,
-  stripAssistantToolCards: true,
-};
-
-const GEMINI_TOOL_CONTEXT_STRATEGY: ToolContextStrategy = {
-  compactionPolicy: GEMINI_TOOL_RESULT_COMPACTION_POLICY,
-  persistApiOnlyTranscript: true,
-  compactToolResultOnCreate: true,
-};
-
 function getToolContextStrategy(
   provider: ToolCallingProvider,
 ): ToolContextStrategy {
   const providerId = provider.config.id.toLowerCase();
-  const resolvedPaperChatModel = (
-    "resolvedModelOverride" in provider.config
-      ? provider.config.resolvedModelOverride
-      : undefined
-  ) as string | undefined;
+  const resolvedPaperChatModel = (("resolvedModelOverride" in provider.config
+    ? provider.config.resolvedModelOverride
+    : undefined) ||
+    ("getResolvedModel" in provider &&
+    typeof (provider as { getResolvedModel?: unknown }).getResolvedModel ===
+      "function"
+      ? (provider as { getResolvedModel: () => string }).getResolvedModel()
+      : undefined)) as string | undefined;
   const modelId =
     providerId === "paperchat"
       ? (
@@ -4344,25 +4340,7 @@ function getToolContextStrategy(
   ) {
     return DEEPSEEK_TOOL_CONTEXT_STRATEGY;
   }
-  if (providerId === "gemini" || modelId.includes("gemini")) {
-    return GEMINI_TOOL_CONTEXT_STRATEGY;
-  }
-  if (
-    provider.config.type === "openai" ||
-    providerId === "openai" ||
-    isOpenAIStyleModelId(modelId)
-  ) {
-    return OPENAI_TOOL_CONTEXT_STRATEGY;
-  }
   return DEFAULT_TOOL_CONTEXT_STRATEGY;
-}
-
-function isOpenAIStyleModelId(modelId: string): boolean {
-  return (
-    modelId.includes("gpt") ||
-    modelId.includes("openai") ||
-    /^o\d/.test(modelId)
-  );
 }
 
 function insertApiOnlyModelContextMessage(

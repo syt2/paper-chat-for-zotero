@@ -216,4 +216,149 @@ describe("Anthropic provider request formatting", function () {
     assert.equal(completedContent, "done");
     assert.deepEqual(errors, []);
   });
+
+  it("keeps top-level system immutable and merges mid-turn system notices into the preceding user tool_result message", async function () {
+    const tools: ToolDefinition[] = [
+      {
+        type: "function",
+        function: {
+          name: "web_fetch",
+          description: "Fetch web page",
+          parameters: { type: "object", properties: {} },
+        },
+      },
+    ];
+
+    const messages: ChatMessage[] = [
+      {
+        id: "paper-context",
+        role: "system",
+        content: "Stable paper context",
+        timestamp: 1,
+      },
+      {
+        id: "user-1",
+        role: "user",
+        content: "Summarize the paper",
+        timestamp: 2,
+      },
+      {
+        id: "cache-checkpoint-history",
+        role: "system",
+        content: "Cache checkpoint",
+        timestamp: 3,
+      },
+      {
+        id: "runtime-context-history",
+        role: "system",
+        content: "Runtime iteration context",
+        timestamp: 4,
+      },
+      {
+        id: "assistant-tool",
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          {
+            id: "tc-1",
+            type: "function",
+            function: { name: "web_fetch", arguments: "{}" },
+          },
+        ],
+        timestamp: 5,
+      },
+      {
+        id: "tool-1",
+        role: "tool",
+        tool_call_id: "tc-1",
+        content: "Error: Tool budget exhausted for web_fetch.",
+        timestamp: 6,
+      },
+      {
+        id: "tool-recovery-notice",
+        role: "system",
+        content: "Tool recovery notice:\nDo not retry blocked calls.",
+        timestamp: 7,
+      },
+    ];
+
+    await createProvider().chatCompletionWithTools(messages, tools);
+
+    assert.lengthOf(requestBodies, 1);
+    assert.equal(requestBodies[0].system, expectedSystemPrompt);
+    assert.deepEqual(requestBodies[0].messages, [
+      { role: "user", content: "Summarize the paper" },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "tc-1",
+            name: "web_fetch",
+            input: {},
+          },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "tc-1",
+            content: "Error: Tool budget exhausted for web_fetch.",
+          },
+          {
+            type: "text",
+            text: "[System Notice]\nTool recovery notice:\nDo not retry blocked calls.",
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("preserves mid-turn system notices inline in ordinary requests without breaking user/assistant alternation", async function () {
+    const messages: ChatMessage[] = [
+      ...createMessages(),
+      {
+        id: "assistant-1",
+        role: "assistant",
+        content: "Partial reply",
+        timestamp: 5,
+      },
+      {
+        id: "mid-turn-notice",
+        role: "system",
+        content: "Continue concisely from the previous point.",
+        timestamp: 6,
+      },
+      {
+        id: "user-2",
+        role: "user",
+        content: "Please finish.",
+        timestamp: 7,
+      },
+    ];
+
+    await createProvider().chatCompletion(messages);
+
+    assert.lengthOf(requestBodies, 1);
+    assert.equal(requestBodies[0].system, expectedSystemPrompt);
+    assert.deepEqual(requestBodies[0].messages, [
+      { role: "user", content: "Summarize the paper" },
+      { role: "assistant", content: "Partial reply" },
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: "[System Notice]\nContinue concisely from the previous point.",
+          },
+          {
+            type: "text",
+            text: "Please finish.",
+          },
+        ],
+      },
+    ]);
+  });
 });

@@ -22,6 +22,7 @@ import type {
   AnthropicMessage,
   AnthropicTextBlock,
   AnthropicImageBlock,
+  AnthropicDocumentBlock,
   ToolCallingCompletionResult,
   ToolCallingOptions,
 } from "../../types/provider";
@@ -30,11 +31,41 @@ import { parseSSEStreamWithToolCalling } from "./SSEParser";
 import { normalizeToolCallingStopReason } from "./stopReason";
 
 export class AnthropicProvider extends BaseProvider {
+  private isDynamicMidTurnSystemNotice(
+    message: ChatMessage,
+    index: number,
+    firstNonSystemIndex: number,
+  ): boolean {
+    if (message.role !== "system" || firstNonSystemIndex < 0) {
+      return false;
+    }
+    if (index <= firstNonSystemIndex) {
+      return false;
+    }
+    return (
+      message.id !== "cache-checkpoint" &&
+      message.id !== "cache-checkpoint-history" &&
+      message.id !== "runtime-context" &&
+      message.id !== "runtime-context-history"
+    );
+  }
+
   private buildSystemPrompt(messages: ChatMessage[]): string | undefined {
+    const firstNonSystemIndex = messages.findIndex(
+      (message) => message.role !== "system" && message.role !== "error",
+    );
     const sections = [
       this._config.systemPrompt,
       ...messages
-        .filter((message) => message.role === "system")
+        .filter(
+          (message, index) =>
+            message.role === "system" &&
+            !this.isDynamicMidTurnSystemNotice(
+              message,
+              index,
+              firstNonSystemIndex,
+            ),
+        )
         .map((message) => message.content),
     ].filter(
       (section): section is string =>
@@ -178,14 +209,141 @@ export class AnthropicProvider extends BaseProvider {
    * - Consecutive tool results are combined into one user message
    * - Tool calls use "tool_use" blocks in assistant messages
    */
+  private appendUserContent(
+    result: AnthropicMessage[],
+    content: AnthropicMessage["content"],
+  ): void {
+    const previous = result[result.length - 1];
+    if (previous && previous.role === "user") {
+      const prevBlocks =
+        typeof previous.content === "string"
+          ? [{ type: "text" as const, text: previous.content }]
+          : previous.content;
+      const nextBlocks =
+        typeof content === "string"
+          ? [{ type: "text" as const, text: content }]
+          : content;
+      previous.content = [...prevBlocks, ...nextBlocks];
+      return;
+    }
+    result.push({
+      role: "user",
+      content,
+    });
+  }
+
+  private appendInlineUserNotice(
+    result: AnthropicMessage[],
+    content: string,
+  ): void {
+    this.appendUserContent(result, `[System Notice]\n${content}`);
+  }
+
+  protected override formatAnthropicMessages(
+    messages: ChatMessage[],
+    pdfAttachment?: PdfAttachment,
+  ): AnthropicMessage[] {
+    const filteredMessages = this.filterMessages(messages);
+    const firstNonSystemIndex = filteredMessages.findIndex(
+      (msg) => msg.role !== "system",
+    );
+    const firstUserIndex = filteredMessages.findIndex(
+      (msg) => msg.role === "user",
+    );
+    const result: AnthropicMessage[] = [];
+
+    for (let index = 0; index < filteredMessages.length; index += 1) {
+      const msg = filteredMessages[index];
+      if (msg.role === "system") {
+        if (
+          this.isDynamicMidTurnSystemNotice(msg, index, firstNonSystemIndex) &&
+          msg.content.trim().length > 0
+        ) {
+          this.appendInlineUserNotice(result, msg.content);
+        }
+        continue;
+      }
+
+      const shouldAttachPdf =
+        pdfAttachment && msg.role === "user" && index === firstUserIndex;
+      const hasImages = msg.images && msg.images.length > 0;
+
+      let content: AnthropicMessage["content"];
+      if (hasImages || shouldAttachPdf) {
+        const blocks: (
+          | AnthropicTextBlock
+          | AnthropicImageBlock
+          | AnthropicDocumentBlock
+        )[] = [];
+
+        if (shouldAttachPdf) {
+          blocks.push({
+            type: "document",
+            source: {
+              type: "base64",
+              media_type: pdfAttachment.mimeType,
+              data: pdfAttachment.data,
+            },
+          });
+        }
+
+        if (msg.images) {
+          for (const img of msg.images) {
+            blocks.push({
+              type: "image",
+              source: {
+                type: "base64",
+                media_type: img.mimeType,
+                data: img.data,
+              },
+            });
+          }
+        }
+
+        blocks.push({ type: "text", text: msg.content });
+        content = blocks;
+      } else {
+        content = msg.content;
+      }
+
+      if (msg.role === "user") {
+        this.appendUserContent(result, content);
+      } else if (msg.role === "assistant") {
+        result.push({ role: "assistant", content });
+      }
+    }
+
+    return result;
+  }
+
   private formatMessagesWithTools(messages: ChatMessage[]): AnthropicMessage[] {
     const result: AnthropicMessage[] = [];
-    const filtered = messages.filter(
+    const firstNonSystemIndex = messages.findIndex(
       (msg) => msg.role !== "system" && msg.role !== "error",
     );
+    const filtered: Array<{ msg: ChatMessage; isInlineNotice: boolean }> = [];
+    for (let idx = 0; idx < messages.length; idx += 1) {
+      const msg = messages[idx];
+      if (msg.role === "error") continue;
+      if (msg.role === "system") {
+        if (
+          this.isDynamicMidTurnSystemNotice(msg, idx, firstNonSystemIndex) &&
+          msg.content.trim().length > 0
+        ) {
+          filtered.push({ msg, isInlineNotice: true });
+        }
+        continue;
+      }
+      filtered.push({ msg, isInlineNotice: false });
+    }
 
     for (let i = 0; i < filtered.length; i++) {
-      const msg = filtered[i];
+      const { msg, isInlineNotice } = filtered[i];
+
+      if (isInlineNotice) {
+        this.appendInlineUserNotice(result, msg.content);
+        continue;
+      }
 
       // Handle tool messages - combine consecutive tool results into one user message
       if (msg.role === "tool") {
@@ -193,8 +351,12 @@ export class AnthropicProvider extends BaseProvider {
         let j = i;
 
         // Collect all consecutive tool result messages
-        while (j < filtered.length && filtered[j].role === "tool") {
-          const toolMsg = filtered[j];
+        while (
+          j < filtered.length &&
+          !filtered[j].isInlineNotice &&
+          filtered[j].msg.role === "tool"
+        ) {
+          const toolMsg = filtered[j].msg;
           toolResults.push({
             type: "tool_result",
             tool_use_id: toolMsg.tool_call_id!,
@@ -276,12 +438,19 @@ export class AnthropicProvider extends BaseProvider {
           // Add text
           content.push({ type: "text", text: msg.content });
 
-          result.push({
-            role: msg.role,
-            content,
-          });
+          if (msg.role === "user") {
+            this.appendUserContent(result, content);
+          } else {
+            result.push({
+              role: msg.role,
+              content,
+            });
+          }
+        } else if (msg.role === "user") {
+          // Plain text user message (merge if preceded by an inline notice)
+          this.appendUserContent(result, msg.content);
         } else {
-          // Plain text message
+          // Plain text assistant message
           result.push({
             role: msg.role,
             content: msg.content,
