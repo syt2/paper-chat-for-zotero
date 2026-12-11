@@ -56,8 +56,10 @@ import {
 } from "./IterationLimitConfig";
 import {
   createToolBudgetState,
+  getRemainingBudgetReminderNote,
   getToolBudgetLimits,
   HOSTED_WEB_SEARCH_RESULT_ID_PREFIX,
+  isSearchToolName,
   type ToolBudgetLimits,
 } from "../tool-budget/ToolBudgetPolicy";
 import { getToolRuntimeMetadata } from "../tool-scheduler/ToolMetadataRegistry";
@@ -243,6 +245,7 @@ interface ToolIterationParams {
   lockedToolItemKey?: string;
   currentItemLibraryID?: number;
   allowedToolNames: Set<string>;
+  searchBudgetExhausted?: boolean;
   selectedSearchScope?: SelectedSearchScope;
   noteSummaryContext?: NoteSummaryContext;
   executeProviderRequest: ProviderRequestExecutor;
@@ -352,6 +355,65 @@ type RuntimeToolIterationEntry =
       toolCall: ToolCall;
     };
 
+const MAX_CONSECUTIVE_BLOCKED_TOOL_ROUNDS = 2;
+
+function createSearchBudgetExhaustedResult(
+  toolCall: ToolCall,
+  limit: number,
+): ToolExecutionResult {
+  const toolName = toolCall.function.name;
+  const cause = `Local external-search limit reached: local web and scholarly search may only run ${limit} times per user turn.`;
+  return {
+    toolCall,
+    status: "failed",
+    policyTrace: [
+      {
+        stage: "planner",
+        policy: "budget_block",
+        outcome: "blocked",
+        summary: `Blocked ${toolName} because the turn search budget is exhausted.`,
+        detail: cause,
+      },
+    ],
+    content: formatToolError({
+      summary: `Tool budget exhausted for ${toolName}.`,
+      category: "budget_exhausted",
+      retryable: false,
+      cause,
+      suggestedFix: `Do not call ${toolName} again in this turn. Synthesize your final answer from the search and fetch results already gathered.`,
+      saferAlternative:
+        "Use Zotero library tools or synthesize directly from results already gathered in this turn.",
+    }),
+    error: cause,
+  };
+}
+
+function isHardBlockedToolResult(result: ToolExecutionResult): boolean {
+  if (result.status === "denied") {
+    return true;
+  }
+  if (result.status !== "failed") {
+    return false;
+  }
+  if (
+    result.policyTrace?.some(
+      (trace) =>
+        trace.policy === "budget_block" ||
+        trace.policy === "retry_block" ||
+        trace.policy === "tool_availability" ||
+        trace.policy === "permission_decision",
+    )
+  ) {
+    return true;
+  }
+  const parsed = parseToolError(result.content);
+  return (
+    parsed?.category === "budget_exhausted" ||
+    parsed?.category === "permission_denied" ||
+    parsed?.retryable === false
+  );
+}
+
 function createUnavailableToolResult(toolCall: ToolCall): ToolExecutionResult {
   return {
     toolCall,
@@ -368,11 +430,11 @@ function createUnavailableToolResult(toolCall: ToolCall): ToolExecutionResult {
     content: formatToolError({
       summary: `Tool ${toolCall.function.name} is not authorized for execution in the current model round.`,
       category: "permission_denied",
-      retryable: true,
+      retryable: false,
       cause:
         "The tool schema may be advertised to keep the request contract stable, but execution is currently locked.",
       suggestedFix:
-        "Continue using only the tools authorized for execution in this model round.",
+        "Do not call this tool again in this turn. Continue using only the tools authorized for execution or synthesize your final answer.",
     }),
   };
 }
@@ -384,6 +446,7 @@ interface IterationControlState {
   forceFinalAnswer: boolean;
   toolsForRound: ToolDefinition[];
   allowedToolNames: Set<string>;
+  searchBudgetExhausted: boolean;
   toolChoice: "auto" | "none";
 }
 
@@ -577,6 +640,7 @@ export class AgentRuntime {
     if (selectedSearchScope) {
       searchScopeGate?.onScopeSelected(selectedSearchScope);
     }
+    let consecutiveBlockedToolRounds = 0;
 
     try {
       while (iteration < maxIterations) {
@@ -697,6 +761,7 @@ export class AgentRuntime {
             lockedToolItemKey,
             currentItemLibraryID,
             allowedToolNames: iterationControl.allowedToolNames,
+            searchBudgetExhausted: iterationControl.searchBudgetExhausted,
             selectedSearchScope,
             noteSummaryContext,
             executeProviderRequest,
@@ -749,6 +814,7 @@ export class AgentRuntime {
             presentationRecoveryExtensions += 1;
             budgetLimits = getToolBudgetLimits(maxIterations);
           }
+          let searchScopeChanged = false;
           if (
             toolIteration.selectedSearchScope &&
             toolIteration.selectedSearchScope !== selectedSearchScope
@@ -766,6 +832,26 @@ export class AgentRuntime {
             }
             selectedSearchScope = nextSearchScope;
             searchScopeGate?.onScopeSelected(selectedSearchScope);
+            searchScopeChanged = true;
+          }
+          if (
+            toolIteration.completedToolCalls > 0 ||
+            searchScopeChanged ||
+            toolIteration.retryablePresentationFailures > 0
+          ) {
+            consecutiveBlockedToolRounds = 0;
+          } else if (toolIteration.blockedToolCalls > 0) {
+            consecutiveBlockedToolRounds += 1;
+            if (
+              consecutiveBlockedToolRounds >=
+                MAX_CONSECUTIVE_BLOCKED_TOOL_ROUNDS &&
+              maxIterations > iteration + 1
+            ) {
+              ztoolkit.log(
+                `[${logPrefix}] Stopping tool loop after ${consecutiveBlockedToolRounds} consecutive blocked/no-progress rounds; forcing final synthesis`,
+              );
+              maxIterations = iteration + 1;
+            }
           }
           continue;
         }
@@ -983,6 +1069,7 @@ export class AgentRuntime {
     if (selectedSearchScope) {
       searchScopeGate?.onScopeSelected(selectedSearchScope);
     }
+    let consecutiveBlockedToolRounds = 0;
 
     try {
       while (iteration < maxIterations) {
@@ -1100,6 +1187,7 @@ export class AgentRuntime {
             lockedToolItemKey,
             currentItemLibraryID,
             allowedToolNames: iterationControl.allowedToolNames,
+            searchBudgetExhausted: iterationControl.searchBudgetExhausted,
             selectedSearchScope,
             noteSummaryContext,
             executeProviderRequest,
@@ -1152,6 +1240,7 @@ export class AgentRuntime {
             presentationRecoveryExtensions += 1;
             budgetLimits = getToolBudgetLimits(maxIterations);
           }
+          let searchScopeChanged = false;
           if (
             toolIteration.selectedSearchScope &&
             toolIteration.selectedSearchScope !== selectedSearchScope
@@ -1169,6 +1258,26 @@ export class AgentRuntime {
             }
             selectedSearchScope = nextSearchScope;
             searchScopeGate?.onScopeSelected(selectedSearchScope);
+            searchScopeChanged = true;
+          }
+          if (
+            toolIteration.completedToolCalls > 0 ||
+            searchScopeChanged ||
+            toolIteration.retryablePresentationFailures > 0
+          ) {
+            consecutiveBlockedToolRounds = 0;
+          } else if (toolIteration.blockedToolCalls > 0) {
+            consecutiveBlockedToolRounds += 1;
+            if (
+              consecutiveBlockedToolRounds >=
+                MAX_CONSECUTIVE_BLOCKED_TOOL_ROUNDS &&
+              maxIterations > iteration + 1
+            ) {
+              ztoolkit.log(
+                `[${logPrefix}] Stopping tool loop after ${consecutiveBlockedToolRounds} consecutive blocked/no-progress rounds; forcing final synthesis`,
+              );
+              maxIterations = iteration + 1;
+            }
           }
           continue;
         }
@@ -1775,6 +1884,8 @@ export class AgentRuntime {
     selectedSearchScope?: SelectedSearchScope;
     retryablePresentationFailures: number;
     completedPresentationCalls: number;
+    completedToolCalls: number;
+    blockedToolCalls: number;
   }> {
     const {
       sendingSession,
@@ -1795,6 +1906,7 @@ export class AgentRuntime {
       lockedToolItemKey,
       currentItemLibraryID,
       allowedToolNames,
+      searchBudgetExhausted = false,
       selectedSearchScope,
       noteSummaryContext,
       executeProviderRequest,
@@ -1995,6 +2107,7 @@ export class AgentRuntime {
       reuseCompletedResults,
       currentItemKey,
       allowedToolNames,
+      searchBudgetExhausted,
       noteSummaryContext,
       invalidSummaryCreateNoteCallIds,
       executionContext,
@@ -2038,6 +2151,8 @@ export class AgentRuntime {
     let resolvedSearchScope = selectedSearchScope;
     let retryablePresentationFailures = 0;
     let completedPresentationCalls = 0;
+    let completedToolCalls = 0;
+    let blockedToolCalls = 0;
     if (roundContent) {
       accumulatedDisplay += roundContent;
     }
@@ -2332,7 +2447,28 @@ export class AgentRuntime {
           this.emitPlanUpdate(sendingSession, sessionRunId);
         }
 
-        for (const executionResult of batchResults) {
+        const postBatchBudgetState = createToolBudgetState(
+          sendingSession.toolExecutionState?.results || [],
+        );
+        let lastCompletedSearchResultIndex = -1;
+        let lastCompletedFetchResultIndex = -1;
+        for (let idx = 0; idx < batchResults.length; idx += 1) {
+          const candidate = batchResults[idx];
+          if (candidate.status !== "completed") continue;
+          const candidateName = candidate.toolCall.function.name;
+          if (isSearchToolName(candidateName)) {
+            lastCompletedSearchResultIndex = idx;
+          } else if (candidateName === "web_fetch") {
+            lastCompletedFetchResultIndex = idx;
+          }
+        }
+
+        for (
+          let resultIdx = 0;
+          resultIdx < batchResults.length;
+          resultIdx += 1
+        ) {
+          const executionResult = batchResults[resultIdx];
           this.ensureSessionTracked(sendingSession, sessionRunId);
           const toolCall = executionResult.toolCall;
           const toolName = toolCall.function.name;
@@ -2347,12 +2483,24 @@ export class AgentRuntime {
             contextStrategy.compactToolResultOnCreate &&
             !executionResult.artifact &&
             toolName !== "read_artifact";
-          const modelToolResult = shouldCompactModelToolResult
+          const baseModelToolResult = shouldCompactModelToolResult
             ? compactToolResultContent(
                 toolResult,
                 contextStrategy.compactionPolicy,
               )
             : toolResult;
+          const budgetReminder =
+            resultIdx === lastCompletedSearchResultIndex ||
+            resultIdx === lastCompletedFetchResultIndex
+              ? getRemainingBudgetReminderNote(
+                  executionResult,
+                  postBatchBudgetState,
+                  budgetLimits,
+                )
+              : null;
+          const modelToolResult = budgetReminder
+            ? `${baseModelToolResult}\n\n${budgetReminder}`
+            : baseModelToolResult;
           const toolResultMessage: ChatMessage = {
             id: this.callbacks.generateId(),
             role: "tool",
@@ -2514,6 +2662,14 @@ export class AgentRuntime {
             result.toolCall.function.name === "presentation" &&
             result.status === "completed",
         ).length;
+        completedToolCalls += batchResults.filter(
+          (result) => result.status === "completed",
+        ).length;
+        blockedToolCalls += batchResults.filter(
+          (result) =>
+            !isRetryablePresentationFailure(result) &&
+            isHardBlockedToolResult(result),
+        ).length;
 
         this.appendRecoveryGuidanceMessage(currentMessages, batchResults);
       } finally {
@@ -2550,6 +2706,8 @@ export class AgentRuntime {
       selectedSearchScope: resolvedSearchScope,
       retryablePresentationFailures,
       completedPresentationCalls,
+      completedToolCalls,
+      blockedToolCalls,
     };
   }
 
@@ -2587,6 +2745,7 @@ export class AgentRuntime {
     reuseCompletedResults: boolean = false,
     currentItemKey?: string | null,
     allowedToolNames?: Set<string>,
+    searchBudgetExhausted: boolean = false,
     noteSummaryContext?: NoteSummaryContext,
     invalidSummaryCreateNoteCallIds: ReadonlySet<string> = new Set(),
     executionContext?: ToolSchedulerExecutionContext,
@@ -2621,13 +2780,18 @@ export class AgentRuntime {
     for (const toolCall of toolCalls) {
       if (allowedToolNames && !allowedToolNames.has(toolCall.function.name)) {
         flushRunnableSegment();
+        const blockedResult =
+          searchBudgetExhausted && isSearchToolName(toolCall.function.name)
+            ? createSearchBudgetExhaustedResult(
+                toolCall,
+                budgetLimits.maxWebSearchCallsPerTurn,
+              )
+            : isSearchScopeControlledToolName(toolCall.function.name)
+              ? createUnavailableSearchToolResult(toolCall)
+              : createUnavailableToolResult(toolCall);
         entries.push({
           kind: "synthetic",
-          results: [
-            isSearchScopeControlledToolName(toolCall.function.name)
-              ? createUnavailableSearchToolResult(toolCall)
-              : createUnavailableToolResult(toolCall),
-          ],
+          results: [blockedResult],
         });
         continue;
       }
@@ -3623,6 +3787,7 @@ export class AgentRuntime {
           (tool) => tool.function.name,
         ),
       ),
+      searchBudgetExhausted: remainingSearchCalls === 0,
       // Keep the catalog stable, but stop provider-hosted tools before they
       // execute server-side when this bounded loop must return its answer.
       toolChoice: forceFinalAnswer ? "none" : "auto",
@@ -3657,6 +3822,7 @@ export class AgentRuntime {
     for (const toolName of refreshed.allowedToolNames) {
       iterationControl.allowedToolNames.add(toolName);
     }
+    iterationControl.searchBudgetExhausted = refreshed.searchBudgetExhausted;
   }
 
   private getMaxIterations(): number {
@@ -4139,6 +4305,22 @@ const DEEPSEEK_TOOL_CONTEXT_STRATEGY: ToolContextStrategy = {
   compactToolResultOnCreate: true,
 };
 
+// Gemini relies on implicit prefix caching across the whole transcript.
+// Compact oversized (>10k char) tool outputs once at creation time and never
+// rewrite earlier role:"tool" messages on later iterations.
+const GEMINI_TOOL_RESULT_COMPACTION_POLICY: ToolResultCompactionPolicy = {
+  keepFullCount: 0,
+  compactCharLimit: TOOL_RESULT_COMPACT_CHAR_LIMIT,
+  summaryCharLimit: DEEPSEEK_TOOL_RESULT_SUMMARY_CHAR_LIMIT,
+  stripAssistantToolCards: true,
+};
+
+const GEMINI_TOOL_CONTEXT_STRATEGY: ToolContextStrategy = {
+  compactionPolicy: GEMINI_TOOL_RESULT_COMPACTION_POLICY,
+  persistApiOnlyTranscript: true,
+  compactToolResultOnCreate: true,
+};
+
 function getToolContextStrategy(
   provider: ToolCallingProvider,
 ): ToolContextStrategy {
@@ -4161,6 +4343,9 @@ function getToolContextStrategy(
     (providerId === "paperchat" && modelId.includes("deepseek"))
   ) {
     return DEEPSEEK_TOOL_CONTEXT_STRATEGY;
+  }
+  if (providerId === "gemini" || modelId.includes("gemini")) {
+    return GEMINI_TOOL_CONTEXT_STRATEGY;
   }
   if (
     provider.config.type === "openai" ||

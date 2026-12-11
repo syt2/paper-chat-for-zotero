@@ -113,4 +113,61 @@ describe("ToolBudgetLimits", function () {
     assert.equal(duplicate?.status, "failed");
     assert.include(duplicate?.content || "", "already fetched");
   });
+
+  it("scales web_fetch up to 8 and emits soft reminders at 1 and 0 remaining", async function () {
+    const {
+      getToolBudgetLimits,
+      createToolBudgetState,
+      getRemainingBudgetReminderNote,
+    } = await import("../src/modules/chat/tool-budget/ToolBudgetPolicy.ts");
+
+    assert.equal(getToolBudgetLimits(15).maxWebFetchCallsPerTurn, 5);
+    assert.equal(getToolBudgetLimits(24).maxWebFetchCallsPerTurn, 8);
+    assert.equal(getToolBudgetLimits(50).maxWebFetchCallsPerTurn, 8);
+
+    const limits = getToolBudgetLimits(30); // maxWebSearch=8, maxWebFetch=8
+    const makeFetchResult = (idx: number): ToolExecutionResult => ({
+      toolCall: {
+        id: `wf-${idx}`,
+        type: "function",
+        function: {
+          name: "web_fetch",
+          arguments: JSON.stringify({ url: `https://example.org/${idx}` }),
+        },
+      },
+      args: { url: `https://example.org/${idx}` },
+      status: "completed",
+      content: "ok",
+    });
+
+    const sixFetches = Array.from({ length: 6 }, (_, i) =>
+      makeFetchResult(i + 1),
+    );
+    assert.isNull(
+      getRemainingBudgetReminderNote(
+        sixFetches[5],
+        createToolBudgetState(sixFetches),
+        limits,
+      ),
+    );
+
+    const sevenFetches = [...sixFetches, makeFetchResult(7)];
+    const oneLeftNote = getRemainingBudgetReminderNote(
+      sevenFetches[6],
+      createToolBudgetState(sevenFetches),
+      limits,
+    );
+    assert.include(oneLeftNote || "", "1 web_fetch call remaining");
+
+    const eightFetches = [...sevenFetches, makeFetchResult(8)];
+    const zeroLeftNote = getRemainingBudgetReminderNote(
+      eightFetches[7],
+      createToolBudgetState(eightFetches),
+      limits,
+    );
+    assert.include(
+      zeroLeftNote || "",
+      "web_fetch budget for this turn is now exhausted (0 remaining)",
+    );
+  });
 });

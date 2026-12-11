@@ -345,17 +345,20 @@ function getRecommendedTools(
         "get_item_notes",
       ]);
     case "budget_exhausted":
-      return toolName === "web_search" ||
-        toolName === "search_scholarly_sources"
-        ? ["web_search", "search_items", "search_notes", "list_all_items"]
-        : dedupeStrings([
-            ...getReaderIndependentFallbacks(toolName),
-            "get_paper_section",
-            "search_paper_content",
-            "get_pages",
-            "get_item_metadata",
-            "get_item_notes",
-          ]);
+      if (toolName === "search_scholarly_sources") {
+        return ["web_search", "search_items", "search_notes", "list_all_items"];
+      }
+      if (toolName === "web_search" || toolName === "web_fetch") {
+        return ["search_items", "search_notes", "list_all_items"];
+      }
+      return dedupeStrings([
+        ...getReaderIndependentFallbacks(toolName),
+        "get_paper_section",
+        "search_paper_content",
+        "get_pages",
+        "get_item_metadata",
+        "get_item_notes",
+      ]);
     case "evidence_required":
       return [
         "get_paper_section",

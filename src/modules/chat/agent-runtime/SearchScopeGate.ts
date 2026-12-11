@@ -321,7 +321,7 @@ export function createUnavailableSearchToolResult(
     content: formatToolError({
       summary: `Tool ${toolCall.function.name} is not authorized for execution in the current model round.`,
       category: "permission_denied",
-      retryable: true,
+      retryable: false,
       cause:
         "The model requested a search-related tool that is not currently authorized to execute.",
       suggestedFix:

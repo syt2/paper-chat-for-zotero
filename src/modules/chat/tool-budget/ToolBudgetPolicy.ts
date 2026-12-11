@@ -14,7 +14,7 @@ import { normalizeAgentMaxPlanningIterations } from "../agent-runtime/IterationL
 const CURRENT_PAPER_TARGET = "__current_paper__";
 const MAX_FULL_TEXT_CEILING = 3;
 const MAX_WEB_SEARCH_CEILING = 8;
-const MAX_WEB_FETCH_CEILING = 5;
+const MAX_WEB_FETCH_CEILING = 8;
 export const HOSTED_WEB_SEARCH_RESULT_ID_PREFIX = "hosted-web-search:";
 const SEARCH_TOOL_NAMES = new Set<PaperToolName>([
   "web_search",
@@ -144,6 +144,43 @@ export function getToolBudgetLimits(maxIterations: number): ToolBudgetLimits {
   };
 }
 
+export function getRemainingBudgetReminderNote(
+  result: ToolExecutionResult,
+  state: ToolBudgetState,
+  limits: ToolBudgetLimits,
+): string | null {
+  if (result.status !== "completed" || isHostedWebSearchResult(result)) {
+    return null;
+  }
+
+  const toolName = result.toolCall.function.name;
+  if (isSearchToolName(toolName)) {
+    const limit = limits.maxWebSearchCallsPerTurn;
+    const remaining = Math.max(0, limit - state.webSearchCalls);
+    if (remaining === 1 && limit >= 2) {
+      return "[Budget note: 1 local external-search call remaining in this turn. Plan to synthesize from gathered results soon.]";
+    }
+    if (remaining === 0) {
+      return "[Budget note: Local external-search budget for this turn is now exhausted (0 remaining). Do not call web_search or search_scholarly_sources again; synthesize from gathered results or use Zotero library tools.]";
+    }
+    return null;
+  }
+
+  if (toolName === "web_fetch") {
+    const limit = limits.maxWebFetchCallsPerTurn ?? MAX_WEB_FETCH_CEILING;
+    const remaining = Math.max(0, limit - state.webFetchCalls);
+    if (remaining === 1 && limit >= 2) {
+      return "[Budget note: 1 web_fetch call remaining in this turn. Plan to synthesize from gathered pages soon.]";
+    }
+    if (remaining === 0) {
+      return "[Budget note: web_fetch budget for this turn is now exhausted (0 remaining). Do not call web_fetch again; synthesize from gathered pages or Zotero evidence.]";
+    }
+    return null;
+  }
+
+  return null;
+}
+
 export function applyToolBudgetPolicy(
   toolCall: ToolCall,
   state: ToolBudgetState,
@@ -270,7 +307,7 @@ export function applyToolBudgetPolicy(
         suggestedFix:
           "Use the page content already gathered in this turn, or ask for a new user turn before fetching more pages.",
         saferAlternative:
-          "Use web_search result summaries or Zotero evidence instead of opening more pages.",
+          "Synthesize from the search summaries, fetched pages, or Zotero evidence already gathered in this turn instead of calling web_fetch again.",
         data: {
           tool: toolName,
           url,

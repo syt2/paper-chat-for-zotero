@@ -217,6 +217,21 @@ export abstract class BaseProvider implements AIProvider {
    * Format messages for OpenAI-compatible API (OpenAI, DeepSeek, Mistral, etc.)
    * Supports Vision API format for images, optional PDF attachment, and tool calling
    */
+  protected isGeminiModelTarget(): boolean {
+    const config = this._config as {
+      id?: string;
+      defaultModel?: string;
+      resolvedModelOverride?: string;
+    };
+    const providerId = (config.id || "").toLowerCase();
+    const modelId = (
+      config.resolvedModelOverride ||
+      config.defaultModel ||
+      ""
+    ).toLowerCase();
+    return providerId === "gemini" || modelId.includes("gemini");
+  }
+
   protected formatOpenAIMessages(
     messages: ChatMessage[],
     pdfAttachment?: PdfAttachment,
@@ -225,6 +240,9 @@ export abstract class BaseProvider implements AIProvider {
       this.filterMessages(messages),
     );
     const firstUserIndex = filtered.findIndex((m) => m.role === "user");
+    const firstNonSystemIndex = filtered.findIndex((m) => m.role !== "system");
+    const demoteMidConversationSystemToUser =
+      this.isGeminiModelTarget() && firstNonSystemIndex >= 0;
 
     return filtered.map((msg, index) => {
       // Handle tool messages
@@ -313,6 +331,21 @@ export abstract class BaseProvider implements AIProvider {
           multimodalMessage.reasoning_content = msg.reasoning;
         }
         return multimodalMessage;
+      }
+
+      // On Gemini (via OpenAI->Gemini conversion), any role:"system" message anywhere in
+      // messages[] gets hoisted into systemInstruction at position 0, busting the entire
+      // conversation prefix cache. Demote mid-conversation system notices (e.g. tool recovery,
+      // final-synthesis directives) to role:"user" so systemInstruction stays immutable.
+      if (
+        demoteMidConversationSystemToUser &&
+        msg.role === "system" &&
+        index > firstNonSystemIndex
+      ) {
+        return {
+          role: "user" as const,
+          content: `[System Notice]\n${msg.content}`,
+        };
       }
 
       // Plain text message
