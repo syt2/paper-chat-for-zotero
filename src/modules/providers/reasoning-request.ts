@@ -210,3 +210,26 @@ export function applyResponsesReasoningReplayFallback(
     );
   }
 }
+
+const TOOLS_WITH_REASONING_EFFORT_UNSUPPORTED_PATTERN =
+  /(?:function\s+tools[\s\S]{0,80}?reasoning_effort|reasoning_effort[\s\S]{0,80}?function\s+tools)[\s\S]{0,120}?(?:not supported|unsupported)/i;
+
+export function isToolsWithReasoningEffortUnsupportedError(
+  error: unknown,
+): boolean {
+  if (!(error instanceof HttpResponseError)) {
+    return false;
+  }
+  if (error.status !== 400 && error.status !== 422) {
+    return false;
+  }
+  return TOOLS_WITH_REASONING_EFFORT_UNSUPPORTED_PATTERN.test(
+    error.responseBody,
+  );
+}
+
+export function applyToolsReasoningEffortNoneFallback(
+  requestBody: Record<string, unknown>,
+): void {
+  requestBody.reasoning_effort = "none";
+}

@@ -3,8 +3,11 @@ import { HttpResponseError } from "../src/modules/providers/HttpResponseError";
 import {
   applyReasoningReplayFallback,
   applyResponsesReasoningReplayFallback,
+  applyToolsReasoningEffortNoneFallback,
   isReasoningReplayRequiredError,
+  isToolsWithReasoningEffortUnsupportedError,
 } from "../src/modules/providers/reasoning-request";
+import { OpenAICompatibleProvider } from "../src/modules/providers/OpenAICompatibleProvider";
 
 /**
  * The exact body DeepSeek answered for channels 93/94/76 on 2026-10-16, taken
@@ -18,6 +21,18 @@ const DEEPSEEK_400 = JSON.stringify({
     code: "invalid_request_error",
   },
 });
+
+const OPENAI_TOOLS_REASONING_400 = JSON.stringify({
+  error: {
+    message:
+      "Function tools with reasoning_effort are not supported for gpt-5.6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.",
+    type: "invalid_request_error",
+    code: null,
+  },
+});
+
+const originalFetch = globalThis.fetch;
+const originalZtoolkit = (globalThis as { ztoolkit?: unknown }).ztoolkit;
 
 function httpError(status: number, body: string): HttpResponseError {
   return new HttpResponseError({ status, statusText: "", responseBody: body });
@@ -104,5 +119,116 @@ describe("reasoning replay fallback", function () {
       { role: "assistant", content: "hello" },
       { role: "user", content: "again" },
     ]);
+  });
+
+  describe("function tools with reasoning_effort fallback", function () {
+    beforeEach(function () {
+      (globalThis as { ztoolkit?: unknown }).ztoolkit = {
+        log: () => undefined,
+      };
+    });
+
+    afterEach(function () {
+      globalThis.fetch = originalFetch;
+      (globalThis as { ztoolkit?: unknown }).ztoolkit = originalZtoolkit;
+    });
+
+    it("recognises OpenAI /chat/completions function-tools + reasoning_effort rejections", function () {
+      assert.isTrue(
+        isToolsWithReasoningEffortUnsupportedError(
+          httpError(400, OPENAI_TOOLS_REASONING_400),
+        ),
+      );
+      assert.isFalse(
+        isToolsWithReasoningEffortUnsupportedError(
+          httpError(400, "invalid parameter: max_tokens"),
+        ),
+      );
+      assert.isFalse(
+        isToolsWithReasoningEffortUnsupportedError(
+          httpError(500, OPENAI_TOOLS_REASONING_400),
+        ),
+      );
+    });
+
+    it("sets reasoning_effort to 'none' without adding DeepSeek thinking fields", function () {
+      const body: Record<string, unknown> = {
+        model: "gpt-5.6-luna",
+        messages: [{ role: "user", content: "hi" }],
+        tools: [{ type: "function" }],
+        reasoning_effort: "high",
+      };
+
+      applyToolsReasoningEffortNoneFallback(body);
+
+      assert.equal(body.reasoning_effort, "none");
+      assert.equal("thinking" in body, false);
+      assert.equal(body.model, "gpt-5.6-luna");
+    });
+
+    it("retries /chat/completions with reasoning_effort='none' when upstream rejects function tools with reasoning_effort", async function () {
+      const sentBodies: Record<string, unknown>[] = [];
+      globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+        sentBodies.push(JSON.parse(String(init?.body || "{}")));
+        if (sentBodies.length === 1) {
+          return new Response(OPENAI_TOOLS_REASONING_400, {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: { role: "assistant", content: "ok" },
+                finish_reason: "stop",
+              },
+            ],
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      }) as typeof fetch;
+
+      const provider = new OpenAICompatibleProvider({
+        id: "openai",
+        name: "OpenAI",
+        type: "openai-compatible",
+        enabled: true,
+        isBuiltin: true,
+        order: 0,
+        apiKey: "test-key",
+        baseUrl: "https://api.openai.com/v1",
+        defaultModel: "gpt-5.6-luna",
+        availableModels: ["gpt-5.6-luna"],
+        reasoningEffort: "high",
+        reasoningCapability: {
+          protocol: "openai",
+          efforts: ["none", "low", "medium", "high"],
+          default: "medium",
+        },
+      });
+
+      const result = await provider.chatCompletionWithTools(
+        [{ id: "u1", role: "user", content: "search papers", timestamp: 1 }],
+        [
+          {
+            type: "function",
+            function: {
+              name: "search_papers",
+              description: "Search papers",
+              parameters: { type: "object", properties: {} },
+            },
+          },
+        ],
+      );
+
+      assert.equal(result.content, "ok");
+      assert.equal(sentBodies.length, 2);
+      assert.equal(sentBodies[0].reasoning_effort, "high");
+      assert.equal(sentBodies[1].reasoning_effort, "none");
+    });
   });
 });
