@@ -32,7 +32,9 @@ import {
 import {
   applyReasoningReplayFallback,
   applyReasoningRequestOptions,
+  applyToolsReasoningEffortNoneFallback,
   isReasoningReplayRequiredError,
+  isToolsWithReasoningEffortUnsupportedError,
   needsThinkingDisabledForHistory,
   shouldSuppressTemperatureForReasoning,
 } from "./reasoning-request";
@@ -617,15 +619,21 @@ export class OpenAICompatibleProvider extends BaseProvider {
     try {
       await this.validateResponse(response);
     } catch (error) {
-      if (!isReasoningReplayRequiredError(error)) {
+      if (isReasoningReplayRequiredError(error)) {
+        // Nothing was generated or billed for a rejected request, so resending
+        // cannot double-charge; anything unrelated stays untouched.
+        ztoolkit.log(
+          "[Reasoning] Upstream requires the reasoning of a tool turn to be replayed; retrying with thinking disabled.",
+        );
+        applyReasoningReplayFallback(requestBody);
+      } else if (isToolsWithReasoningEffortUnsupportedError(error)) {
+        ztoolkit.log(
+          "[Reasoning] Upstream rejected function tools with reasoning_effort on /chat/completions; retrying with reasoning_effort='none'.",
+        );
+        applyToolsReasoningEffortNoneFallback(requestBody);
+      } else {
         throw error;
       }
-      // Nothing was generated or billed for a rejected request, so resending
-      // cannot double-charge; anything unrelated stays untouched.
-      ztoolkit.log(
-        "[Reasoning] Upstream requires the reasoning of a tool turn to be replayed; retrying with thinking disabled.",
-      );
-      applyReasoningReplayFallback(requestBody);
       response = await send();
       await this.validateResponse(response);
     }
